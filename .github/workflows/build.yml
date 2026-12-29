@@ -1,1987 +1,234 @@
 name: Build MoonBun
-on:
-  push:
-  workflow_dispatch:
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
+        with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.5.0'
-      - name: Write mod files
+        with: { gradle-version: '9.5.0' }
+      - name: Unpack mod files
         run: |
-          mkdir -p src/main/java/myclient src/main/resources
-
-          cat > settings.gradle << 'EOF'
-          pluginManagement {
-              repositories {
-                  maven { url = 'https://maven.fabricmc.net/' }
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          rootProject.name = 'moonbun'
-          EOF
-
-          cat > build.gradle << 'EOF'
-          plugins {
-              id 'net.fabricmc.fabric-loom-remap' version '1.17-SNAPSHOT'
-          }
-          version = '2.5.0'
-          repositories {
-              maven { url = 'https://maven.blamejared.com/' }
-              maven { url = 'https://api.modrinth.com/maven' }
-          }
-          loom {
-              mixin {
-                  useLegacyMixinAp = true
-                  defaultRefmapName = 'moonbun.refmap.json'
-              }
-          }
-          dependencies {
-              // JEI (MIT license), packed inside this mod's jar
-              include 'mezz.jei:jei-1.21.11-fabric:27.4.0.15'
-              minecraft 'com.mojang:minecraft:1.21.11'
-              mappings loom.officialMojangMappings()
-              modImplementation 'net.fabricmc:fabric-loader:0.19.3'
-              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.141.3+1.21.11'
-          }
-          tasks.withType(JavaCompile).configureEach {
-              options.release = 21
-          }
-          EOF
-
-          cat > src/main/resources/fabric.mod.json << 'EOF'
-          {
-            "schemaVersion": 1,
-            "id": "moonbun",
-            "version": "1.0.0",
-            "name": "MoonBun Client",
-            "mixins": ["moonbun.mixins.json", "smoothmoves.mixins.json"],
-            "environment": "client",
-            "entrypoints": { "client": ["myclient.MyClient", "smoothmoves.Smooth"] },
-            "breaks": { "smoothmoves": "*" },
-            "depends": {
-              "fabricloader": ">=0.18.0",
-              "minecraft": "1.21.11",
-              "fabric-api": "*"
-            }
-          }
-          EOF
-
-          cat > src/main/java/myclient/Settings.java << 'EOF'
-          package myclient;
-
-          import java.io.*;
-          import java.nio.file.*;
-          import java.util.*;
-          import net.fabricmc.loader.api.FabricLoader;
-
-          public class Settings {
-              public record Opt(String name, String[] values, int def) {}
-              private static final String[] COLORS = {"White", "Purple", "Red", "Green", "Blue", "Yellow", "Aqua", "Pink"};
-              private static final int[] ARGB = {0xFFFFFFFF, 0xFF8B5CF6, 0xFFE01010, 0xFF10D010,
-                      0xFF3B82F6, 0xFFFFD700, 0xFF22D3EE, 0xFFFF6EC7};
-              private static final String[] YESNO = {"Yes", "No"};
-              private static final Map<String, Opt[]> ALL = new HashMap<>();
-              private static final Properties SAVED = new Properties();
-
-              private static Opt color(String name, int def) { return new Opt(name, COLORS, def); }
-              private static void add(String mod, Opt... opts) { ALL.put(mod, opts); }
-
-              static {
-                  for (String m : new String[] {"FPS", "CPS", "Ping", "Coordinates", "Direction", "Clock"}) {
-                      add(m, color("Color", 0), new Opt("Size", new String[] {"0.75", "1", "1.25", "1.5", "2"}, 1));
-                  }
-                  add("Keystrokes", color("Pressed color", 0), new Opt("Size", new String[] {"0.75", "1", "1.25", "1.5"}, 1));
-                  add("Armor HUD", new Opt("Side", new String[] {"Right", "Left"}, 0), new Opt("Durability", YESNO, 0));
-                  add("Block Overlay", color("Color", 1), new Opt("Line size", new String[] {"1", "1.5", "2.5", "4", "6"}, 2));
-                  add("Small Items", new Opt("Item size", new String[] {"0.4", "0.5", "0.6", "0.75", "0.85"}, 2));
-                  add("Drop All", new Opt("Drop hotbar", YESNO, 0), new Opt("Drop armor", YESNO, 0));
-                  add("Toggle Sprint", new Opt("Show text", YESNO, 1), color("Color", 0));
-                  add("Fast XP", new Opt("Delay ticks", new String[] {"0", "1", "2", "3"}, 0));
-                  add("Tiers", color("Color", 5), new Opt("Show in tab list", YESNO, 0));
-                  add("Health", new Opt("Golden hearts", YESNO, 0));
-                  add("Shield Status", color("Ready color", 3), color("Disabled color", 2));
-                  add("Invisible Player Names", new Opt("Range", new String[] {"16", "32", "64"}, 2));
-                  try (Reader r = Files.newBufferedReader(file())) {
-                      SAVED.load(r);
-                  } catch (IOException e) {
-                      // no saved settings yet
-                  }
-              }
-
-              private static Path file() {
-                  return FabricLoader.getInstance().getConfigDir().resolve("moonbun-settings.properties");
-              }
-
-              private static void save() {
-                  try (Writer w = Files.newBufferedWriter(file())) {
-                      SAVED.store(w, "MoonBun");
-                  } catch (IOException e) {
-                      System.err.println("MoonBun could not save settings: " + e);
-                  }
-              }
-
-              public static Opt[] options(String mod) { return ALL.getOrDefault(mod, new Opt[0]); }
-
-              private static Opt find(String mod, String name) {
-                  for (Opt o : options(mod)) if (o.name().equals(name)) return o;
-                  throw new IllegalArgumentException(mod + " " + name);
-              }
-
-              public static int index(String mod, String name) {
-                  Opt o = find(mod, name);
-                  try {
-                      int i = Integer.parseInt(SAVED.getProperty(mod + "." + name, "" + o.def()));
-                      return i >= 0 && i < o.values().length ? i : o.def();
-                  } catch (NumberFormatException e) {
-                      return o.def();
-                  }
-              }
-
-              public static String value(String mod, String name) { return find(mod, name).values()[index(mod, name)]; }
-              public static float number(String mod, String name) { return Float.parseFloat(value(mod, name)); }
-              public static boolean yes(String mod, String name) { return value(mod, name).equals("Yes"); }
-              public static int argb(String mod, String name) { return ARGB[index(mod, name)]; }
-
-              public static void next(String mod, String name) {
-                  SAVED.setProperty(mod + "." + name, "" + (index(mod, name) + 1) % find(mod, name).values().length);
-                  save();
-              }
-
-              public static void reset(String mod) {
-                  for (Opt o : options(mod)) SAVED.remove(mod + "." + o.name());
-                  save();
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/MyClient.java << 'EOF'
-          package myclient;
-
-          import com.mojang.blaze3d.platform.InputConstants;
-          import java.nio.file.*;
-          import java.time.LocalTime;
-          import java.time.format.DateTimeFormatter;
-          import java.util.*;
-          import net.fabricmc.api.ClientModInitializer;
-          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-          import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-          import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-          import net.fabricmc.fabric.api.client.screen.v1.Screens;
-          import net.fabricmc.loader.api.FabricLoader;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.client.CloudStatus;
-          import net.minecraft.client.gui.components.EditBox;
-          import net.minecraft.client.gui.screens.options.OptionsScreen;
-          import net.minecraft.client.input.MouseButtonEvent;
-          import net.minecraft.world.item.Item;
-          import net.minecraft.world.item.Items;
-          import net.minecraft.client.gui.components.debug.DebugScreenEntries;
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.components.Button;
-          import net.minecraft.client.gui.screens.PauseScreen;
-          import net.minecraft.client.gui.screens.Screen;
-          import net.minecraft.client.gui.screens.inventory.ContainerScreen;
-          import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-          import net.minecraft.network.chat.Component;
-          import net.minecraft.world.effect.MobEffectInstance;
-          import net.minecraft.world.effect.MobEffects;
-          import net.minecraft.world.entity.EquipmentSlot;
-          import net.minecraft.world.inventory.AbstractContainerMenu;
-          import net.minecraft.world.inventory.ClickType;
-          import net.minecraft.world.item.ItemStack;
-          import org.lwjgl.glfw.GLFW;
-
-          public class MyClient implements ClientModInitializer {
-              static final String[] MODS = {"Fullbright", "Drop All", "Toggle Sprint", "FPS", "CPS", "Ping",
-                      "Coordinates", "Direction", "Clock", "Keystrokes", "Armor HUD", "Hitboxes", "JEI", "NoHurtCam", "Animations",
-                  "Small Items", "Block Overlay", "Fast XP", "No Crystal Effect",
-                  "Texture Packs", "Tiers", "Health", "Shield Status",
-                  "Invisible Player Names"};
-              public static final Set<String> ON = new HashSet<>();
-              private final List<Long> clicks = new ArrayList<>();
-              private boolean shiftWas, attackWas, brightWas;
-
-              @Override
-              public void onInitializeClient() {
-                  load();
-                  ClientTickEvents.END_CLIENT_TICK.register(this::tick);
-                  HudRenderCallback.EVENT.register((g, delta) -> hud(g));
-                  ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-                      if (screen instanceof PauseScreen) {
-                          Screens.getButtons(screen).add(Button.builder(Component.literal("Mod Menu"),
-                                  b -> client.setScreen(new Menu())).bounds(4, 4, 80, 20).build());
-                      } else if (!ON.contains("Drop All")) {
-                          return;
-                      } else if (screen instanceof InventoryScreen inv) {
-                          drop(client, screen, "Drop All", width / 2 - 40, height / 2 - 105, inv.getMenu(), 5, 46);
-                      } else if (screen instanceof ContainerScreen chest) {
-                          int rows = chest.getMenu().getRowCount();
-                          int size = rows * 9;
-                          int y = Math.max(2, height / 2 - (114 + rows * 18) / 2 - 22);
-                          drop(client, screen, "Drop Chest", width / 2 - 84, y, chest.getMenu(), 0, size);
-                          drop(client, screen, "Drop Inv", width / 2 + 4, y, chest.getMenu(), size, size + 36);
-                      }
-                  });
-              }
-
-              private void tick(Minecraft mc) {
-                  boolean shift = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_RIGHT_SHIFT);
-                  if (shift && !shiftWas && mc.screen == null) mc.setScreen(new Menu());
-                  shiftWas = shift;
-                  if (mc.player == null) return;
-
-                  boolean attack = mc.screen == null && mc.options.keyAttack.isDown();
-                  if (attack && !attackWas) clicks.add(System.currentTimeMillis());
-                  attackWas = attack;
-                  clicks.removeIf(t -> t < System.currentTimeMillis() - 1000);
-
-                  boolean bright = ON.contains("Fullbright");
-                  if (bright && !mc.player.hasEffect(MobEffects.NIGHT_VISION)) {
-                      mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, -1, 0, false, false, false));
-                  } else if (!bright && brightWas) {
-                      mc.player.removeEffect(MobEffects.NIGHT_VISION);
-                  }
-                  brightWas = bright;
-
-                  if (ON.contains("Toggle Sprint") && mc.screen == null) mc.options.keySprint.setDown(true);
-              }
-
-              private void hud(GuiGraphics g) {
-                  Minecraft mc = Minecraft.getInstance();
-                  if (mc.player == null || mc.options.hideGui) return;
-                  List<String[]> lines = new ArrayList<>();
-                  if (ON.contains("FPS")) lines.add(new String[] {"FPS", "FPS: " + mc.getFps()});
-                  if (ON.contains("CPS")) lines.add(new String[] {"CPS", "CPS: " + clicks.size()});
-                  if (ON.contains("Ping") && mc.getConnection() != null) {
-                      var info = mc.getConnection().getPlayerInfo(mc.player.getUUID());
-                      if (info != null) lines.add(new String[] {"Ping", "Ping: " + info.getLatency() + " ms"});
-                  }
-                  if (ON.contains("Coordinates")) lines.add(new String[] {"Coordinates",
-                          "XYZ: " + mc.player.getBlockX() + " " + mc.player.getBlockY() + " " + mc.player.getBlockZ()});
-                  if (ON.contains("Direction")) lines.add(new String[] {"Direction", "Facing: " + mc.player.getDirection().getName()});
-                  if (ON.contains("Clock")) lines.add(new String[] {"Clock", LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))});
-                  if (ON.contains("Toggle Sprint") && Settings.yes("Toggle Sprint", "Show text")) {
-                      lines.add(new String[] {"Toggle Sprint", "[Sprint ON]"});
-                  }
-                  int y = 4;
-                  for (String[] line : lines) {
-                      float size = line[0].equals("Toggle Sprint") ? 1f : Settings.number(line[0], "Size");
-                      g.pose().pushMatrix();
-                      g.pose().translate(4, y);
-                      g.pose().scale(size, size);
-                      g.drawString(mc.font, line[1], 0, 0, Settings.argb(line[0], "Color"));
-                      g.pose().popMatrix();
-                      y += Math.round(10 * size);
-                  }
-                  if (ON.contains("Keystrokes")) {
-                      float size = Settings.number("Keystrokes", "Size");
-                      g.pose().pushMatrix();
-                      g.pose().translate(g.guiWidth() - 64 * size, 0);
-                      g.pose().scale(size, size);
-                      key(g, "W", 20, 4, 18, mc.options.keyUp.isDown());
-                      key(g, "A", 0, 24, 18, mc.options.keyLeft.isDown());
-                      key(g, "S", 20, 24, 18, mc.options.keyDown.isDown());
-                      key(g, "D", 40, 24, 18, mc.options.keyRight.isDown());
-                      key(g, "SPACE", 0, 44, 58, mc.options.keyJump.isDown());
-                      g.pose().popMatrix();
-                  }
-                  if (ON.contains("Armor HUD")) {
-                      EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST,
-                              EquipmentSlot.LEGS, EquipmentSlot.FEET};
-                      int ay = g.guiHeight() / 2 - 36;
-                      for (EquipmentSlot slot : slots) {
-                          ItemStack stack = mc.player.getItemBySlot(slot);
-                          if (!stack.isEmpty()) {
-                              boolean leftSide = Settings.value("Armor HUD", "Side").equals("Left");
-                              int ix = leftSide ? 4 : g.guiWidth() - 20;
-                              g.renderItem(stack, ix, ay);
-                              if (stack.isDamageableItem() && Settings.yes("Armor HUD", "Durability")) {
-                                  String left = String.valueOf(stack.getMaxDamage() - stack.getDamageValue());
-                                  g.drawString(mc.font, left, leftSide ? 24 : g.guiWidth() - 24 - mc.font.width(left), ay + 4, 0xFFFFFFFF);
-                              }
-                          }
-                          ay += 18;
-                      }
-                  }
-              }
-
-              private static void key(GuiGraphics g, String text, int x, int y, int w, boolean down) {
-                  g.fill(x, y, x + w, y + 18, down ? Settings.argb("Keystrokes", "Pressed color") : 0x88000000);
-                  g.drawCenteredString(Minecraft.getInstance().font, text, x + w / 2, y + 5, down ? 0xFF000000 : 0xFFFFFFFF);
-              }
-
-              private static void drop(Minecraft mc, Screen screen, String label, int x, int y,
-                                       AbstractContainerMenu menu, int from, int to) {
-                  Screens.getButtons(screen).add(Button.builder(Component.literal(label), b -> {
-                      if (mc.player == null || mc.gameMode == null) return;
-                      for (int i = from; i < to; i++) {
-                          if (menu instanceof net.minecraft.world.inventory.InventoryMenu
-                                  && (i < 9 && !Settings.yes("Drop All", "Drop armor")
-                                  || i >= 36 && i < 45 && !Settings.yes("Drop All", "Drop hotbar"))) continue;
-                          if (menu.getSlot(i).hasItem()) {
-                              mc.gameMode.handleInventoryMouseClick(menu.containerId, i, 1, ClickType.THROW, mc.player);
-                          }
-                      }
-                  }).bounds(x, y, 80, 20).build());
-              }
-
-              private static Path file() {
-                  return FabricLoader.getInstance().getConfigDir().resolve("myclient.txt");
-              }
-
-              private static void load() {
-                  try {
-                      if (Files.exists(file())) ON.addAll(Files.readAllLines(file()));
-                  } catch (Exception e) {
-                      System.err.println("MyClient could not load settings: " + e);
-                  }
-              }
-
-              static void save() {
-                  try {
-                      Files.write(file(), ON);
-                  } catch (Exception e) {
-                      System.err.println("MyClient could not save settings: " + e);
-                  }
-              }
-
-                      static class ModSettings extends Screen {
-                          private final Screen parent;
-                          private final String mod;
-
-                          ModSettings(Screen parent, String mod) {
-                              super(Component.literal(mod + " settings"));
-                              this.parent = parent;
-                              this.mod = mod;
-                          }
-
-                          @Override
-                          protected void init() {
-                              int y = 36;
-                              row(mod + ": " + (Menu.enabled(mod) ? "ON" : "OFF"), y, () -> Menu.click(mod));
-                              y += 24;
-                              for (Settings.Opt o : Settings.options(mod)) {
-                                  row(o.name() + ": " + Settings.value(mod, o.name()), y, () -> Settings.next(mod, o.name()));
-                                  y += 24;
-                              }
-                              row("Reset settings", y + 8, () -> Settings.reset(mod));
-                              row("Back", y + 32, this::onClose);
-                          }
-
-                          private void row(String text, int y, Runnable run) {
-                              addRenderableWidget(Button.builder(Component.literal(text), b -> {
-                                  run.run();
-                                  if (minecraft.screen == this) rebuildWidgets();
-                              }).bounds(width / 2 - 100, y, 200, 20).build());
-                          }
-
-                          @Override
-                          public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
-                              super.render(g, mouseX, mouseY, delta);
-                              g.drawCenteredString(font, title, width / 2, 16, 0xFFC4B5FD);
-                          }
-
-                          @Override
-                          public void onClose() {
-                              minecraft.setScreen(parent);
-                          }
-                      }
-
-                      static class Menu extends Screen {
-                          private boolean rightClick;
-                  private record Hit(int x, int y, int w, int h, Runnable run) {}
-                  private static final String[] TABS = {"All", "HUD", "PvP", "Other"};
-                  private static final List<String> HUD = List.of("FPS", "CPS", "Ping", "Coordinates",
-                          "Direction", "Clock", "Keystrokes", "Armor HUD");
-                  private static final List<String> PVP = List.of("CPS", "Keystrokes", "Armor HUD",
-                          "Toggle Sprint", "Hitboxes", "NoHurtCam", "Fast XP", "No Crystal Effect", "Tiers",
-                          "Health", "Shield Status", "Invisible Player Names");
-                  // moon and bunny logo, drawn in pixels
-                  private static final String[] LOGO = {
-                      "......#..#......", ".....##.##......", ".....##.##......", "...#.##.##......",
-                      "..##.#####......", ".##..#o#o#......", "###..#####......", "###...###.......",
-                      "###..#####......", "###..######.....", "####.######..#..", ".##############.",
-                      "..############..", "....########....", };
-                  private final List<Hit> hits = new ArrayList<>();
-                  private String tab = "All";
-                  private float scroll, scrollTarget, dragged;
-                  private long lastFrame = System.nanoTime();
-                  private EditBox search;
-                  private final long opened = System.currentTimeMillis();
-
-                  Menu() {
-                      super(Component.literal("MoonBun Client"));
-                  }
-
-                  private int left() { return 0; }
-                  // 321 x 220 layout drawn at 827 x 566 screen pixels, shrunk if the window is smaller
-                  private float zoom() {
-                      float s = 827f / (321f * (float) minecraft.getWindow().getGuiScale());
-                      return Math.min(s, Math.min(width / 321f, height / 220f));
-                  }
-                  private float offX() { return (width - 321 * zoom()) / 2; }
-                  private float offY() { return (height - 220 * zoom()) / 2; }
-                  private int top() { return 0; }
-
-                  @Override
-                  protected void init() {
-                      search = new EditBox(font, left() + 108, top() + 7, 150, 14, Component.literal("Search"));
-                      search.setHint(Component.literal("Search mods..."));
-                      search.setResponder(s -> scroll = scrollTarget = 0);
-                      addRenderableWidget(search);
-                  }
-
-                  private static String modId(String mod) {
-                      return switch (mod) {
-                          case "JEI" -> "jei";
-                          default -> null;
-                      };
-                  }
-
-                  private static boolean enabled(String mod) {
-                      Minecraft mc = Minecraft.getInstance();
-                      if (modId(mod) != null) return FabricLoader.getInstance().isModLoaded(modId(mod));
-                      if (mod.equals("NoHurtCam")) return mc.options.damageTiltStrength().get() == 0.0;
-                      if (mod.equals("Hitboxes")) {
-                          return mc.debugEntries.isCurrentlyEnabled(DebugScreenEntries.ENTITY_HITBOXES);
-                      }
-                      return ON.contains(mod);
-                  }
-
-                  private static void click(String mod) {
-                      Minecraft mc = Minecraft.getInstance();
-                      if (modId(mod) != null) return;
-                      if (mod.equals("Texture Packs")) {
-                          mc.setScreen(new PackScreen(mc.screen));
-                          return;
-                      }
-                      if (mod.equals("Animations")) {
-                          mc.setScreen(new smoothmoves.Smooth.Config());
-                      } else if (mod.equals("NoHurtCam")) {
-                          mc.options.damageTiltStrength().set(enabled(mod) ? 1.0 : 0.0);
-                          mc.options.save();
-                      } else if (mod.equals("Hitboxes")) {
-                          mc.debugEntries.toggleStatus(DebugScreenEntries.ENTITY_HITBOXES);
-                      } else {
-                          if (!ON.remove(mod)) ON.add(mod);
-                          save();
-                      }
-                  }
-
-                  private static Item icon(String mod) {
-                      return switch (mod) {
-                          case "Fullbright" -> Items.GLOWSTONE;
-                          case "Drop All" -> Items.DROPPER;
-                          case "Toggle Sprint" -> Items.LEATHER_BOOTS;
-                          case "FPS" -> Items.REDSTONE;
-                          case "CPS" -> Items.STONE_BUTTON;
-                          case "Ping" -> Items.ENDER_PEARL;
-                          case "Coordinates" -> Items.FILLED_MAP;
-                          case "Direction" -> Items.COMPASS;
-                          case "Clock" -> Items.CLOCK;
-                          case "Keystrokes" -> Items.OAK_BUTTON;
-                          case "Armor HUD" -> Items.DIAMOND_CHESTPLATE;
-                          case "Hitboxes" -> Items.TARGET;
-                          case "JEI" -> Items.CRAFTING_TABLE;
-                          case "NoHurtCam" -> Items.SHIELD;
-                          case "Fast XP" -> Items.EXPERIENCE_BOTTLE;
-                          case "No Crystal Effect" -> Items.END_CRYSTAL;
-                          case "Small Items" -> Items.GOLDEN_APPLE;
-                          case "Block Overlay" -> Items.GRASS_BLOCK;
-                          case "Texture Packs" -> Items.PAINTING;
-                          case "Tiers" -> Items.NETHERITE_SWORD;
-                          case "Health" -> Items.APPLE;
-                          case "Invisible Player Names" -> Items.NAME_TAG;
-                          case "Shield Status" -> Items.IRON_AXE;
-                          default -> Items.ARMOR_STAND;
-                      };
-                  }
-
-                  private void small(GuiGraphics g, String text, int cx, int y, int color) {
-                      g.pose().pushMatrix();
-                      g.pose().translate(cx, y);
-                      g.pose().scale(0.75f, 0.75f);
-                      g.drawCenteredString(font, text, 0, 0, color);
-                      g.pose().popMatrix();
-                  }
-
-                  private void button(GuiGraphics g, String text, int x, int y, int w, boolean active, Runnable run) {
-                      g.fill(x, y, x + w, y + 14, active ? 0xFF8B5CF6 : 0xFF23232D);
-                      small(g, text, x + w / 2, y + 4, 0xFFFFFFFF);
-                      hits.add(new Hit(x, y, w, 14, run));
-                  }
-
-                  private void logo(GuiGraphics g, int x, int y) {
-                      for (int row = 0; row < LOGO.length; row++) {
-                          for (int col = 0; col < 16; col++) {
-                              char c = LOGO[row].charAt(col);
-                              if (c != '.') {
-                                  g.fill(x + col * 2, y + row * 2, x + col * 2 + 2, y + row * 2 + 2,
-                                          c == 'o' ? 0xFF8B5CF6 : 0xFFF5E9FF);
-                              }
-                          }
-                      }
-                  }
-
-                  @Override
-                  public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
-                      hits.clear();
-                      float s = zoom();
-                      mouseX = (int) ((mouseX - offX()) / s);
-                      mouseY = (int) ((mouseY - offY()) / s);
-                      g.pose().pushMatrix();
-                      g.pose().translate(offX(), offY());
-                      g.pose().scale(s, s);
-                      long time = System.currentTimeMillis() - opened;
-                      if (time < 700) {
-                          // first the logo pops in
-                          float p = Math.min(1f, time / 350f);
-                          float grow = 1f - (1f - p) * (1f - p) * (1f - p);
-                          g.pose().translate(160f, 100f);
-                          g.pose().scale(grow * 3f, grow * 3f);
-                          logo(g, -16, -14);
-                          g.drawCenteredString(font, "MoonBun", 0, 18, 0xFFC4B5FD);
-                          g.pose().popMatrix();
-                          return;
-                      }
-                      // then the menu eases open
-                      float q = Math.min(1f, (time - 700) / 300f);
-                      float ease = 0.85f + 0.15f * (1f - (1f - q) * (1f - q) * (1f - q));
-                      g.pose().translate(160.5f * (1 - ease), 110f * (1 - ease));
-                      g.pose().scale(ease, ease);
-                      int x = left(), y = top();
-                      g.fill(x, y, x + 321, y + 220, 0x66141422);
-                      g.fill(x, y, x + 321, y + 1, 0x99FFFFFF);
-                      g.fill(x, y + 219, x + 321, y + 220, 0x44FFFFFF);
-                      g.fill(x, y, x + 52, y + 220, 0x22FFFFFF);
-                      logo(g, x + 10, y + 6);
-                      small(g, "MoonBun", x + 26, y + 38, 0xFFC4B5FD);
-                      button(g, "Mods", x + 4, y + 56, 44, true, () -> {});
-                      button(g, "Animate", x + 4, y + 74, 44, false, () -> click("Animations"));
-                      button(g, "Settings", x + 4, y + 200, 44, false,
-                              () -> minecraft.setScreen(new OptionsScreen(this, minecraft.options)));
-                      g.drawString(font, "Mods", x + 62, y + 10, 0xFFFFFFFF);
-                      button(g, "Reset", x + 264, y + 7, 26, false, () -> {
-                          ON.clear();
-                          save();
-                      });
-                      button(g, "X", x + 294, y + 7, 14, false, this::onClose);
-
-                      List<String> shown = new ArrayList<>();
-                      String find = search.getValue().toLowerCase(Locale.ROOT);
-                      for (String mod : MODS) {
-                          boolean match = tab.equals("All") || tab.equals("HUD") && HUD.contains(mod)
-                                  || tab.equals("PvP") && PVP.contains(mod)
-                                  || tab.equals("Other") && !HUD.contains(mod) && !PVP.contains(mod);
-                          if (match && mod.toLowerCase(Locale.ROOT).contains(find)) shown.add(mod);
-                      }
-                      int totalRows = (shown.size() + 2) / 3;
-                      int viewTop = y + 28, viewBottom = y + 180;
-                      float maxScroll = Math.max(0, totalRows * 74 - 6 - 152);
-                      scrollTarget = Math.max(0, Math.min(scrollTarget, maxScroll));
-                      long now = System.nanoTime();
-                      float dt = Math.min(0.1f, (now - lastFrame) / 1e9f);
-                      lastFrame = now;
-                      scroll += (scrollTarget - scroll) * (1f - (float) Math.exp(-14f * dt));
-                      g.enableScissor(x + 56, viewTop, x + 312, viewBottom);
-                      for (int i = 0; i < shown.size(); i++) {
-                          String mod = shown.get(i);
-                          int cx = x + 56 + (i % 3) * 87;
-                          int cy = viewTop + (i / 3) * 74 - Math.round(scroll);
-                          if (cy + 68 <= viewTop || cy >= viewBottom) continue;
-                          int hitTop = Math.max(cy, viewTop), hitBottom = Math.min(cy + 68, viewBottom);
-                          boolean hover = mouseX >= cx && mouseX < cx + 82 && mouseY >= hitTop && mouseY < hitBottom;
-                          boolean on = enabled(mod);
-                          boolean open = mod.equals("Texture Packs") || mod.equals("Animations");
-                          g.fill(cx, cy, cx + 82, cy + 68, hover ? 0x55FFFFFF : 0x2EFFFFFF);
-                          g.fill(cx, cy, cx + 82, cy + 1, 0x66FFFFFF);
-                          g.pose().pushMatrix();
-                          g.pose().translate(cx + 25, cy + 4);
-                          g.pose().scale(2f, 2f);
-                          g.renderItem(new ItemStack(icon(mod)), 0, 0);
-                          g.pose().popMatrix();
-                          if (font.width(mod) > 80) small(g, mod, cx + 41, cy + 42, 0xFFFFFFFF);
-                          else g.drawCenteredString(font, mod, cx + 41, cy + 40, 0xFFFFFFFF);
-                          g.fill(cx, cy + 53, cx + 82, cy + 68, open ? 0xAA4B5563 : on ? 0xCC8B5CF6 : 0xAA7F1D3D);
-                          small(g, open ? "OPEN" : modId(mod) != null ? (on ? "LOADED" : "MISSING")
-                                  : on ? "ENABLED" : "DISABLED", cx + 41, cy + 58, 0xFFFFFFFF);
-                          hits.add(new Hit(cx, hitTop, 82, hitBottom - hitTop, () -> {
-                              if (!rightClick || mod.equals("JEI") || mod.equals("Texture Packs")) click(mod);
-                              else if (mod.equals("Animations")) click(mod);
-                              else minecraft.setScreen(new ModSettings(this, mod));
-                          }));
-                      }
-                      g.disableScissor();
-                      if (maxScroll > 0) {
-                          int bar = Math.max(16, (int) (152 * 152 / (152 + maxScroll)));
-                          int barY = viewTop + (int) ((152 - bar) * Math.min(1f, scroll / maxScroll));
-                          g.fill(x + 314, viewTop, x + 316, viewBottom, 0xFF23232D);
-                          g.fill(x + 314, barY, x + 316, barY + bar, 0xFF8B5CF6);
-                      }
-                      for (int i = 0; i < TABS.length; i++) {
-                          String name = TABS[i];
-                          button(g, name, x + 84 + i * 50, y + 186, 46, tab.equals(name), () -> {
-                              tab = name;
-                              scroll = scrollTarget = 0;
-                          });
-                      }
-                      small(g, "Right click a mod for settings", x + 182, y + 207, 0xFFAAAAAA);
-                      super.render(g, mouseX, mouseY, delta);
-                      g.pose().popMatrix();
-                  }
-
-                  @Override
-                  public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-                      dragged = 0;
-                      return super.mouseClicked(new MouseButtonEvent((event.x() - offX()) / zoom(),
-                              (event.y() - offY()) / zoom(), event.buttonInfo()), doubled);
-                  }
-
-                  @Override
-                  public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-                      dragged += (float) Math.abs(dy);
-                      scrollTarget -= (float) (dy / zoom());
-                      scroll = scrollTarget;
-                      return true;
-                  }
-
-                  @Override
-                  public boolean mouseReleased(MouseButtonEvent event) {
-                      double mx = (event.x() - offX()) / zoom(), my = (event.y() - offY()) / zoom();
-                      if (dragged <= 6 && System.currentTimeMillis() - opened >= 1000) {
-                          rightClick = event.buttonInfo().button() == 1;
-                          for (Hit hit : List.copyOf(hits)) {
-                              if (mx >= hit.x() && mx < hit.x() + hit.w() && my >= hit.y() && my < hit.y() + hit.h()) {
-                                  hit.run().run();
-                                  return true;
-                              }
-                          }
-                      }
-                      return super.mouseReleased(event);
-                  }
-
-                  @Override
-                  public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-                      float s = zoom();
-                      double localX = (mouseX - offX()) / s;
-                      double localY = (mouseY - offY()) / s;
-                      if (localX >= 56 && localX <= 312 && localY >= 28 && localY <= 180 && scrollY != 0) {
-                          scrollTarget = Math.max(0, scrollTarget - (float) scrollY * 26f);
-                          return true;
-                      }
-                      return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
-                  }
-
-                  @Override
-                  public boolean isPauseScreen() {
-                      return false;
-                  }
-              }
-          }
-          EOF
-
-          mkdir -p src/main/java/myclient/mixin
-
-          cat > src/main/resources/moonbun.mixins.json << 'EOF'
-          {
-            "required": false,
-            "package": "myclient.mixin",
-            "compatibilityLevel": "JAVA_21",
-            "client": ["LoadingMixin", "ItemMixin", "OutlineMixin", "SkyMixin", "TitleLogoMixin", "TierMixin",
-                       "MinecraftMixin", "CrystalEffectMixin", "TabTierMixin", "ShieldSoundMixin",
-                       "ShieldColorMixin", "ShieldHandMixin", "HeartsMixin",
-                       "InvisibleNameMixin"],
-            "injectors": { "defaultRequire": 0 }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/MinecraftMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.world.item.Items;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.Shadow;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(Minecraft.class)
-          public abstract class MinecraftMixin {
-              @Shadow private int rightClickDelay;
-
-              @Inject(method = "tick", at = @At("HEAD"))
-              private void moonbun$fastXp(CallbackInfo ci) {
-                  Minecraft mc = (Minecraft) (Object) this;
-                  if (MyClient.ON.contains("Fast XP")
-                          && mc.player != null
-                          && mc.screen == null
-                          && mc.options.keyUse.isDown()
-                          && (mc.player.getMainHandItem().is(Items.EXPERIENCE_BOTTLE)
-                              || mc.player.getOffhandItem().is(Items.EXPERIENCE_BOTTLE))) {
-                      rightClickDelay = Math.min(rightClickDelay, (int) myclient.Settings.number("Fast XP", "Delay ticks"));
-                  }
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/CrystalEffectMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import net.minecraft.client.multiplayer.ClientLevel;
-          import net.minecraft.core.particles.ParticleOptions;
-          import net.minecraft.core.particles.ParticleTypes;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(ClientLevel.class)
-          public class CrystalEffectMixin {
-              @Inject(method = "addParticle(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V",
-                      at = @At("HEAD"), cancellable = true)
-              private void moonbun$hideExplosion(ParticleOptions particle, double x, double y, double z,
-                      double vx, double vy, double vz, CallbackInfo ci) {
-                  if (MyClient.ON.contains("No Crystal Effect")
-                          && (particle.getType() == ParticleTypes.EXPLOSION
-                              || particle.getType() == ParticleTypes.EXPLOSION_EMITTER)) {
-                      ci.cancel();
-                  }
-              }
-
-              @Inject(method = "addParticle(Lnet/minecraft/core/particles/ParticleOptions;ZZDDDDDD)V",
-                      at = @At("HEAD"), cancellable = true)
-              private void moonbun$hideImportantExplosion(ParticleOptions particle, boolean overrideLimiter,
-                      boolean alwaysShow, double x, double y, double z, double vx, double vy, double vz,
-                      CallbackInfo ci) {
-                  if (MyClient.ON.contains("No Crystal Effect")
-                          && (particle.getType() == ParticleTypes.EXPLOSION
-                              || particle.getType() == ParticleTypes.EXPLOSION_EMITTER)) {
-                      ci.cancel();
-                  }
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/LoadingMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.screens.LoadingOverlay;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(LoadingOverlay.class)
-          public class LoadingMixin {
-              // drawn with blocks because fonts are not ready during the first load
-              @Inject(method = "render", at = @At("TAIL"))
-              private void moonbun(GuiGraphics g, int mouseX, int mouseY, float delta, CallbackInfo ci) {
-                  String[][] letters = {
-                      {"10001", "11011", "10101", "10001", "10001"}, // M
-                      {"01110", "10001", "10001", "10001", "01110"}, // O
-                      {"01110", "10001", "10001", "10001", "01110"}, // O
-                      {"10001", "11001", "10101", "10011", "10001"}, // N
-                      {"11110", "10001", "11110", "10001", "11110"}, // B
-                      {"10001", "10001", "10001", "10001", "01110"}, // U
-                      {"10001", "11001", "10101", "10011", "10001"}  // N
-                  };
-                  g.fill(0, 0, g.guiWidth(), g.guiHeight(), 0xFF101820);
-                  int s = Math.max(2, g.guiWidth() / 70);
-                  int x = (g.guiWidth() - 41 * s) / 2;
-                  int y = (g.guiHeight() - 5 * s) / 2;
-                  for (int i = 0; i < letters.length; i++) {
-                      for (int row = 0; row < 5; row++) {
-                          for (int col = 0; col < 5; col++) {
-                              if (letters[i][row].charAt(col) == '1') {
-                                  int px = x + (i * 6 + col) * s;
-                                  int py = y + row * s;
-                                  g.fill(px, py, px + s, py + s, 0xFF55DDFF);
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-          EOF
-
-          D=src/main/java/smoothmoves
-          mkdir -p $D/mixin
-          cat > src/main/resources/smoothmoves.mixins.json << 'EOF'
-          {"required":true,"package":"smoothmoves.mixin","compatibilityLevel":"JAVA_21",
-           "client":["StateMixin","ExtractMixin","ModelMixin"],"injectors":{"defaultRequire":1}}
-          EOF
-          cat > $D/Holder.java << 'EOF'
-          package smoothmoves;
-          public interface Holder {
-              float[] sm$get();
-              void sm$set(float[] pose);
-          }
-          EOF
-          cat > $D/mixin/StateMixin.java << 'EOF'
-          package smoothmoves.mixin;
-          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-          import org.spongepowered.asm.mixin.*;
-          import smoothmoves.Holder;
-
-          @Mixin(AvatarRenderState.class)
-          public class StateMixin implements Holder {
-              @Unique private float[] sm$pose;
-              public float[] sm$get() { return sm$pose; }
-              public void sm$set(float[] p) { sm$pose = p; }
-          }
-          EOF
-          cat > $D/mixin/ExtractMixin.java << 'EOF'
-          package smoothmoves.mixin;
-          import net.minecraft.client.renderer.entity.player.AvatarRenderer;
-          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-          import net.minecraft.world.entity.Avatar;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.*;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-          import smoothmoves.*;
-
-          @Mixin(AvatarRenderer.class)
-          public class ExtractMixin {
-              @Inject(method = "extractRenderState(Lnet/minecraft/world/entity/Avatar;Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;F)V", at = @At("TAIL"))
-              private void sm$extract(Avatar e, AvatarRenderState state, float partial, CallbackInfo ci) {
-                  ((Holder) state).sm$set(Poses.update(e, partial));
-              }
-          }
-          EOF
-          cat > $D/mixin/ModelMixin.java << 'EOF'
-          package smoothmoves.mixin;
-          import net.minecraft.client.model.HumanoidModel;
-          import net.minecraft.client.model.geom.ModelPart;
-          import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
-          import net.minecraft.util.Mth;
-          import org.spongepowered.asm.mixin.*;
-          import org.spongepowered.asm.mixin.injection.*;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-          import smoothmoves.Holder;
-
-          @Mixin(HumanoidModel.class)
-          public class ModelMixin {
-              @Shadow @Final public ModelPart head, body, rightArm, leftArm, rightLeg, leftLeg;
-
-              @Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/HumanoidRenderState;)V", at = @At("TAIL"))
-              private void sm$pose(HumanoidRenderState state, CallbackInfo ci) {
-                  if (!(state instanceof Holder h) || h.sm$get() == null) return;
-                  float[] p = h.sm$get();
-                  float walk = Math.min(1f, state.walkAnimationSpeed);
-                  if (smoothmoves.Poses.walking() && walk > 0.01f && p[10] <= 0.01f) {
-                      float step = Mth.sin(state.walkAnimationPos * 0.6662f);
-                      rightArm.xRot *= 1.4f;
-                      leftArm.xRot *= 1.4f;
-                      rightArm.zRot += 0.12f * walk;
-                      leftArm.zRot -= 0.12f * walk;
-                      rightLeg.xRot *= 1.15f;
-                      leftLeg.xRot *= 1.15f;
-                      body.yRot += step * 0.15f * walk;
-                      head.zRot += step * 0.04f * walk;
-                  }
-                  sm$arm(rightArm, p, 0);
-                  sm$arm(leftArm, p, 4);
-                  body.yRot += p[8];
-                  float c = p[10];
-                  if (c > 0.01f) {
-                      float swing = Mth.sin(p[11]) * 0.35f;
-                      rightLeg.xRot = Mth.lerp(c, rightLeg.xRot, swing);
-                      leftLeg.xRot = Mth.lerp(c, leftLeg.xRot, -swing);
-                      rightLeg.zRot = Mth.lerp(c, rightLeg.zRot, 0.15f);
-                      leftLeg.zRot = Mth.lerp(c, leftLeg.zRot, -0.15f);
-                  }
-              }
-
-              @Unique
-              private void sm$arm(ModelPart arm, float[] p, int i) {
-                  float w = p[i + 3];
-                  if (w < 0.01f) return;
-                  arm.xRot = Mth.lerp(w, arm.xRot, p[i] + head.xRot * p[9]);
-                  arm.yRot = Mth.lerp(w, arm.yRot, p[i + 1] + head.yRot * p[9]);
-                  arm.zRot = Mth.lerp(w, arm.zRot, p[i + 2]);
-              }
-          }
-          EOF
-          cat > $D/Poses.java << 'EOF'
-          package smoothmoves;
-          import java.util.*;
-          import net.minecraft.core.registries.BuiltInRegistries;
-          import net.minecraft.util.Mth;
-          import net.minecraft.world.InteractionHand;
-          import net.minecraft.world.entity.*;
-          import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
-          import net.minecraft.world.item.*;
-
-          public class Poses {
-              private static final Map<Avatar, float[]> CURRENT = new WeakHashMap<>();
-              private static final Map<Avatar, Long> TIMES = new WeakHashMap<>();
-
-              public static boolean walking() { return Smooth.on("Walking"); }
-
-              public static float[] update(Avatar e, float partial) {
-                  float[] t = target(e, partial);
-                  float[] c = CURRENT.computeIfAbsent(e, k -> new float[12]);
-                  long now = System.nanoTime();
-                  float dt = Math.min(0.1f, (now - TIMES.getOrDefault(e, now)) / 1e9f);
-                  TIMES.put(e, now);
-                  float k = Smooth.on("Smooth Transitions") ? 1f - (float) Math.exp(-14f * dt) : 1f;
-                  for (int i = 0; i < 11; i++) {
-                      // an arm that is fading out keeps its last angles
-                      boolean fading = i < 8 && i % 4 != 3 && t[(i / 4) * 4 + 3] == 0;
-                      if (!fading) c[i] += (t[i] - c[i]) * k;
-                  }
-                  c[11] = t[11];
-                  return c.clone();
-              }
-
-              // y is inward, z is outward, mirrored for the left arm
-              private static void arm(float[] p, boolean right, float x, float y, float z) {
-                  int i = right ? 0 : 4;
-                  p[i] = x;
-                  p[i + 1] = right ? -y : y;
-                  p[i + 2] = right ? z : -z;
-                  p[i + 3] = 1;
-              }
-
-              private static float[] target(Avatar e, float partial) {
-                  float[] p = new float[12];
-                  float age = e.tickCount + partial;
-                  boolean main = e.getMainArm() == HumanoidArm.RIGHT;
-                  if (e.isSleeping() || e.isFallFlying() || e.isSwimming() && e.isInWater()) return p;
-
-                  if (e.getVehicle() instanceof AbstractBoat boat) {
-                      if (Smooth.on("Boat Rowing") && boat.getPassengers().indexOf(e) == 0) {
-                          for (int side = 0; side < 2; side++) {
-                              float s = Mth.sin(boat.getRowingTime(side, partial));
-                              arm(p, side == 1, -1.0f + s * 0.45f, 0.15f, 0.1f);
-                          }
-                          return p;
-                      }
-                  } else if (e.getVehicle() instanceof LivingEntity mount && Smooth.on("Horse Riding")) {
-                      float speed = (float) Math.min(1, mount.getDeltaMovement().horizontalDistance() * 4);
-                      float bob = Mth.sin(age * 0.6f) * 0.1f * speed;
-                      arm(p, true, -0.85f + bob, 0.3f, 0);
-                      arm(p, false, -0.85f + bob, 0.3f, 0);
-                  }
-
-                  if (e.onClimbable() && !e.onGround() && Smooth.on("Ladder Climbing")) {
-                      float s = Mth.sin((float) e.getY(partial) * 4f) * 0.65f;
-                      arm(p, true, -2.2f + s, 0.1f, 0.05f);
-                      arm(p, false, -2.2f - s, 0.1f, 0.05f);
-                      return p;
-                  }
-                  if (e.isVisuallyCrawling() && Smooth.on("Crawling")) {
-                      p[11] = e.walkAnimation.position(partial) * 0.9f;
-                      float s = Mth.sin(p[11]) * 0.5f;
-                      arm(p, true, -2.6f + s, 0.1f, 0.35f);
-                      arm(p, false, -2.6f - s, 0.1f, 0.35f);
-                      p[10] = 1;
-                      return p;
-                  }
-
-                  if (e.isUsingItem()) {
-                      boolean right = (e.getUsedItemHand() == InteractionHand.MAIN_HAND) == main;
-                      String use = e.getUseItem().getUseAnimation().name();
-                      if ((use.equals("EAT") || use.equals("DRINK")) && Smooth.on("Eating & Drinking")) {
-                          float x = use.equals("EAT") ? -1.45f + Mth.sin(age * 2.2f) * 0.08f : -1.75f;
-                          arm(p, right, x, 0.6f, 0);
-                          return p;
-                      }
-                      if (use.equals("BLOCK") && Smooth.on("Shield Blocking")) {
-                          arm(p, right, -1.1f, 0.65f, 0);
-                          p[8] = right ? -0.25f : 0.25f;
-                          return p;
-                      }
-                      if ((use.equals("BOW") || use.equals("CROSSBOW")) && Smooth.on("Bow & Crossbow")) {
-                          if (use.equals("BOW")) {
-                              arm(p, right, -1.57f, 0.1f, 0);
-                              arm(p, !right, -1.5f, 0.55f, 0);
-                          } else {
-                              float pull = Math.min(1f, e.getTicksUsingItem() / 25f);
-                              arm(p, right, -0.95f, 0.75f, 0);
-                              arm(p, !right, -1.3f + pull * 0.4f, 0.85f - pull * 0.45f, 0);
-                          }
-                          p[9] = 1;
-                          return p;
-                      }
-                  }
-                  if (e.swinging) return p;
-
-                  for (InteractionHand hand : InteractionHand.values()) {
-                      ItemStack s = e.getItemInHand(hand);
-                      if (s.isEmpty()) continue;
-                      boolean right = (hand == InteractionHand.MAIN_HAND) == main;
-                      String id = BuiltInRegistries.ITEM.getKey(s.getItem()).getPath();
-                      if (s.is(Items.CROSSBOW) && CrossbowItem.isCharged(s) && Smooth.on("Bow & Crossbow")) {
-                          arm(p, right, -1.5f, 0.3f, 0);
-                          arm(p, !right, -1.45f, 0.65f, 0);
-                          p[9] = 1;
-                          return p;
-                      }
-                      if (s.is(Items.FILLED_MAP) && Smooth.on("Map Holding")) {
-                          arm(p, right, -1.15f, 0.35f, 0);
-                          if (hand == InteractionHand.MAIN_HAND && e.getOffhandItem().isEmpty()) {
-                              arm(p, !right, -1.15f, 0.35f, 0);
-                          }
-                          return p;
-                      }
-                      if ((id.equals("compass") || id.equals("recovery_compass") || id.equals("clock"))
-                              && Smooth.on("Compass & Clock")) {
-                          arm(p, right, -1.6f, 0.45f, 0);
-                          p[9] = 0.5f;
-                      } else if ((id.endsWith("lantern")) && !id.equals("sea_lantern")
-                              && !id.equals("jack_o_lantern") && Smooth.on("Lantern Holding")) {
-                          arm(p, right, -1.05f + Mth.sin(age * 0.08f) * 0.04f, 0, 0.12f);
-                      }
-                  }
-                  return p;
-              }
-          }
-          EOF
-          cat > $D/Smooth.java << 'EOF'
-          package smoothmoves;
-          import java.nio.file.*;
-          import java.util.*;
-          import net.fabricmc.api.ClientModInitializer;
-          import net.fabricmc.fabric.api.client.screen.v1.*;
-          import net.fabricmc.loader.api.FabricLoader;
-          import net.minecraft.client.gui.components.Button;
-          import net.minecraft.client.gui.screens.PauseScreen;
-          import net.minecraft.client.gui.screens.Screen;
-          import net.minecraft.network.chat.Component;
-
-          public class Smooth implements ClientModInitializer {
-              static final String[] NAMES = {"Eating & Drinking", "Map Holding", "Shield Blocking",
-                      "Bow & Crossbow", "Boat Rowing", "Horse Riding", "Ladder Climbing", "Crawling",
-                      "Lantern Holding", "Compass & Clock", "Smooth Transitions", "Walking"};
-              private static final Set<String> OFF = new HashSet<>();
-
-              static boolean on(String name) { return !OFF.contains(name); }
-
-              private static Path file() {
-                  return FabricLoader.getInstance().getConfigDir().resolve("smoothmoves.txt");
-              }
-
-              @Override
-              public void onInitializeClient() {
-                  try {
-                      if (Files.exists(file())) OFF.addAll(Files.readAllLines(file()));
-                  } catch (Exception e) {
-                      System.err.println("Smooth Moves could not load settings: " + e);
-                  }
-                  ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-                      if (screen instanceof PauseScreen) {
-                          Screens.getButtons(screen).add(Button.builder(Component.literal("Animations"),
-                                  b -> client.setScreen(new Config())).bounds(width - 84, 4, 80, 20).build());
-                      }
-                  });
-              }
-
-              public static class Config extends Screen {
-                  public Config() { super(Component.literal("Smooth Moves")); }
-
-                  @Override
-                  protected void init() {
-                      for (int i = 0; i < NAMES.length; i++) {
-                          String n = NAMES[i];
-                          addRenderableWidget(Button.builder(label(n), b -> {
-                              if (!OFF.remove(n)) OFF.add(n);
-                              try {
-                                  Files.write(file(), OFF);
-                              } catch (Exception e) {
-                                  System.err.println("Smooth Moves could not save settings: " + e);
-                              }
-                              b.setMessage(label(n));
-                          }).bounds(width / 2 - 154 + (i % 2) * 158, 20 + (i / 2) * 24, 150, 20).build());
-                      }
-                  }
-
-                  private static Component label(String n) {
-                      return Component.literal(n + (on(n) ? ": ON" : ": OFF"));
-                  }
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/ItemMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import myclient.MyClient;
-          import net.minecraft.client.renderer.ItemInHandRenderer;
-          import net.minecraft.client.renderer.SubmitNodeCollector;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.item.ItemDisplayContext;
-          import net.minecraft.world.item.ItemStack;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(ItemInHandRenderer.class)
-          public class ItemMixin {
-              @Inject(method = "renderItem", at = @At("HEAD"))
-              private void moonbun$shrink(LivingEntity e, ItemStack stack, ItemDisplayContext context,
-                      PoseStack pose, SubmitNodeCollector collector, int light, CallbackInfo ci) {
-                  pose.pushPose();
-                  myclient.Shields.pick(e, stack);
-                  if (MyClient.ON.contains("Small Items")) {
-                      float size = myclient.Settings.number("Small Items", "Item size");
-                      pose.scale(size, size, size);
-                  }
-              }
-
-              @Inject(method = "renderItem", at = @At("RETURN"))
-              private void moonbun$restore(LivingEntity e, ItemStack stack, ItemDisplayContext context,
-                      PoseStack pose, SubmitNodeCollector collector, int light, CallbackInfo ci) {
-                  pose.popPose();
-                  myclient.Shields.tint = 0;
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/OutlineMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import net.minecraft.client.renderer.LevelRenderer;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.ModifyVariable;
-
-          @Mixin(LevelRenderer.class)
-          public class OutlineMixin {
-              @ModifyVariable(method = "renderHitOutline", at = @At("HEAD"), argsOnly = true, ordinal = 0)
-              private int moonbun$color(int color) {
-                  return MyClient.ON.contains("Block Overlay") ? myclient.Settings.argb("Block Overlay", "Color") : color;
-              }
-
-              @ModifyVariable(method = "renderHitOutline", at = @At("HEAD"), argsOnly = true, ordinal = 0)
-              private float moonbun$width(float width) {
-                  return MyClient.ON.contains("Block Overlay") ? width * myclient.Settings.number("Block Overlay", "Line size") : width;
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/SkyMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.screens.Screen;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(Screen.class)
-          public class SkyMixin {
-              @Inject(method = "renderPanorama", at = @At("HEAD"), cancellable = true)
-              private void moonbun$night(GuiGraphics g, float delta, CallbackInfo ci) {
-                  int w = g.guiWidth(), h = g.guiHeight();
-                  g.fillGradient(0, 0, w, h, 0xFF070B1F, 0xFF2A1F55);
-                  long time = System.currentTimeMillis();
-                  java.util.Random random = new java.util.Random(7);
-                  for (int i = 0; i < 140; i++) {
-                      int x = random.nextInt(w), y = random.nextInt(h);
-                      boolean dim = (time / 600 + i) % 9 == 0;
-                      g.fill(x, y, x + 1, y + 1, dim ? 0x66FFFFFF : 0xFFFFFFFF);
-                  }
-                  int r = Math.max(24, h / 5);
-                  int cx = w / 6, cy = h / 3;
-                  // soft pulsing glow
-                  int pulse = (int) (Math.sin(time / 900.0) * 3);
-                  for (int ring = 3; ring >= 1; ring--) {
-                      int gr = r + ring * 5 + pulse;
-                      for (int dy = -gr; dy <= gr; dy++) {
-                          int half = (int) Math.sqrt(gr * gr - dy * dy);
-                          g.fill(cx - half, cy + dy, cx + half, cy + dy + 1, 0x14F4EFD0);
-                      }
-                  }
-                  for (int dy = -r; dy <= r; dy++) {
-                      int half = (int) Math.sqrt(r * r - dy * dy);
-                      g.fill(cx - half, cy + dy, cx + half, cy + dy + 1, 0xFFF4EFD0);
-                  }
-                  String[] bunny = {
-                      "....##.##...", "....##.##...", "....##.##...", "....##.##...",
-                      "....#####...", "...##.###...", "...######...", "....####....",
-                      "..#######...", ".#########..", "##########..", "###########.",
-                      ".####..####."};
-                  int s = Math.max(1, r / 10);
-                  for (int row = 0; row < bunny.length; row++) {
-                      for (int col = 0; col < 12; col++) {
-                          if (bunny[row].charAt(col) == '#') {
-                              int hop = (int) (Math.abs(Math.sin(time / 450.0)) * s * 2);
-                          int x = cx - 6 * s + col * s, y = cy - 6 * s + row * s - hop;
-                              g.fill(x, y, x + s, y + s, 0xFF8A82A8);
-                          }
-                      }
-                  }
-                  // shooting star every four seconds
-                  long cycle = time / 4000;
-                  float part = (time % 4000) / 900f;
-                  if (part < 1f) {
-                      java.util.Random shot = new java.util.Random(cycle);
-                      int startX = w / 3 + shot.nextInt(Math.max(1, w / 2));
-                      int startY = shot.nextInt(Math.max(1, h / 4));
-                      for (int i = 0; i < 14; i++) {
-                          int x = startX + (int) (part * w / 4) - i * 3;
-                          int y = startY + (int) (part * h / 5) - i * 2;
-                          g.fill(x, y, x + 2, y + 2, ((255 - i * 18) << 24) | 0xFFFFFF);
-                      }
-                  }
-                  // drifting clouds
-                  for (int i = 0; i < 4; i++) {
-                      int span = w + 120;
-                      int x = (int) ((time / (60 + i * 25) + i * span / 4) % span) - 90;
-                      int y = h / 8 + i * h / 7;
-                      g.fill(x, y, x + 70, y + 8, 0x22B8A8F0);
-                      g.fill(x + 14, y - 6, x + 50, y, 0x22B8A8F0);
-                  }
-                  // rolling dark hills
-                  for (int x = 0; x < w; x += 4) {
-                      int top = h - h / 7 - (int) (Math.sin(x / 55.0) * h / 30);
-                      g.fill(x, top, x + 4, h, 0xFF0B0E1A);
-                  }
-                  ci.cancel();
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/TitleLogoMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.components.LogoRenderer;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(LogoRenderer.class)
-          public class TitleLogoMixin {
-              @Inject(method = "renderLogo(Lnet/minecraft/client/gui/GuiGraphics;IFI)V",
-                      at = @At("HEAD"), cancellable = true)
-              private void moonbun$logo(GuiGraphics g, int width, float alpha, int top, CallbackInfo ci) {
-                  String[][] letters = {
-                      {"10001", "11011", "10101", "10001", "10001"},
-                      {"01110", "10001", "10001", "10001", "01110"},
-                      {"01110", "10001", "10001", "10001", "01110"},
-                      {"10001", "11001", "10101", "10011", "10001"},
-                      {"11110", "10001", "11110", "10001", "11110"},
-                      {"10001", "10001", "10001", "10001", "01110"},
-                      {"10001", "11001", "10101", "10011", "10001"}
-                  };
-                  int s = 6;
-                  int left = width / 2 - 41 * s / 2;
-                  int a = Math.max(0, Math.min(255, (int) (alpha * 255))) << 24;
-                  // shadow first, then the letters
-                  for (int pass = 0; pass < 2; pass++) {
-                      int shift = pass == 0 ? 3 : 0;
-                      int color = a | (pass == 0 ? 0x3B2A6B : 0xD8CCFF);
-                      for (int i = 0; i < letters.length; i++) {
-                          for (int row = 0; row < 5; row++) {
-                              for (int col = 0; col < 5; col++) {
-                                  if (letters[i][row].charAt(col) == '1') {
-                                      int x = left + (i * 6 + col) * s + shift;
-                                      int y = top + 4 + row * s + shift;
-                                      g.fill(x, y, x + s, y + s, color);
-                                  }
-                              }
-                          }
-                      }
-                  }
-                  ci.cancel();
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/PackScreen.java << 'EOF'
-          package myclient;
-
-          import com.google.gson.*;
-          import com.mojang.blaze3d.platform.NativeImage;
-          import java.net.URI;
-          import java.net.URLEncoder;
-          import java.net.http.*;
-          import java.nio.charset.StandardCharsets;
-          import java.nio.file.*;
-          import java.util.*;
-          import java.util.concurrent.*;
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.components.EditBox;
-          import net.minecraft.client.gui.screens.Screen;
-          import net.minecraft.client.gui.screens.packs.PackSelectionScreen;
-          import net.minecraft.client.input.KeyEvent;
-          import net.minecraft.client.input.MouseButtonEvent;
-          import net.minecraft.client.renderer.RenderPipelines;
-          import net.minecraft.client.renderer.texture.DynamicTexture;
-          import net.minecraft.network.chat.Component;
-          import net.minecraft.resources.Identifier;
-          import net.minecraft.world.item.ItemStack;
-          import net.minecraft.world.item.Items;
-
-          public class PackScreen extends Screen {
-              private record Pack(String id, String title, String author, String text, String tags,
-                      String stats, String updated, String icon) {}
-              private static final HttpClient HTTP = HttpClient.newBuilder()
-                      .followRedirects(HttpClient.Redirect.NORMAL).build();
-              private static final Map<String, Identifier> ICONS = new ConcurrentHashMap<>();
-              private static final Set<String> ASKED = ConcurrentHashMap.newKeySet();
-              private static final Set<String> INSTALLED = ConcurrentHashMap.newKeySet();
-              private final Screen parent;
-              private List<Pack> results = List.of();
-              private String query = "";
-              private String status = "";
-              private boolean busy, searched;
-              private float scroll, dragged;
-
-              public PackScreen(Screen parent) {
-                  super(Component.literal("TEXTURE PACKS"));
-                  this.parent = parent;
-              }
-
-              private float zoom() { return Math.min(width / 370f, height / 260f); }
-              private float offX() { return (width - 360 * zoom()) / 2; }
-              private float offY() { return (height - 250 * zoom()) / 2; }
-
-              @Override
-              protected void init() {
-                  EditBox box = new EditBox(font, 12, 34, 336, 14, Component.literal("Search"));
-                  box.setHint(Component.literal("Search texture packs... (press Enter)"));
-                  box.setValue(query);
-                  box.setResponder(s -> query = s);
-                  addRenderableWidget(box);
-                  if (!searched) search();
-              }
-
-              private static String enc(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8); }
-
-              private static HttpRequest request(String url) {
-                  return HttpRequest.newBuilder(URI.create(url)).header("User-Agent", "MoonBunClient/2.4").build();
-              }
-
-              private static JsonElement json(String url) throws Exception {
-                  HttpResponse<String> response = HTTP.send(request(url), HttpResponse.BodyHandlers.ofString());
-                  if (response.statusCode() != 200) throw new Exception("Modrinth error " + response.statusCode());
-                  return JsonParser.parseString(response.body());
-              }
-
-              private interface Job { String run() throws Exception; }
-
-              private void work(String message, Job job) {
-                  if (busy) return;
-                  busy = true;
-                  status = message;
-                  CompletableFuture.runAsync(() -> {
-                      String done;
-                      try {
-                          done = job.run();
-                      } catch (Exception e) {
-                          done = "Failed: " + e.getMessage();
-                      }
-                      String text = done;
-                      minecraft.execute(() -> {
-                          busy = false;
-                          status = text;
-                      });
-                  });
-              }
-
-              private static String text(JsonObject o, String key) {
-                  return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : "";
-              }
-
-              private static String number(long n) {
-                  if (n >= 1_000_000) return String.format(Locale.ROOT, "%.1fM", n / 1e6);
-                  return n >= 1000 ? String.format(Locale.ROOT, "%.1fK", n / 1e3) : String.valueOf(n);
-              }
-
-              private void search() {
-                  searched = true;
-                  String wanted = query;
-                  work("Searching...", () -> {
-                      String facets = "[[\"project_type:resourcepack\"],[\"versions:1.21.11\"]]";
-                      JsonArray hits = json("https://api.modrinth.com/v2/search?limit=20&query=" + enc(wanted)
-                              + "&facets=" + enc(facets)).getAsJsonObject().getAsJsonArray("hits");
-                      List<Pack> found = new ArrayList<>();
-                      for (JsonElement hit : hits) {
-                          JsonObject o = hit.getAsJsonObject();
-                          List<String> tags = new ArrayList<>();
-                          if (o.has("display_categories")) {
-                              for (JsonElement c : o.getAsJsonArray("display_categories")) {
-                                  if (tags.size() < 3) tags.add(c.getAsString());
-                              }
-                          }
-                          String date = text(o, "date_modified");
-                          found.add(new Pack(text(o, "project_id"), text(o, "title"), text(o, "author"),
-                                  text(o, "description"), String.join("  ", tags),
-                                  number(o.get("downloads").getAsLong()) + " downloads  "
-                                          + number(o.get("follows").getAsLong()) + " likes",
-                                  date.length() >= 10 ? date.substring(0, 10) : "", text(o, "icon_url")));
-                      }
-                      minecraft.execute(() -> {
-                          results = found;
-                          scroll = 0;
-                      });
-                      return found.isEmpty() ? "Nothing found" : "Results from Modrinth";
-                  });
-              }
-
-              // the game only reads PNG, so icons are converted by the wsrv.nl image service
-              private void loadIcon(Pack pack) {
-                  if (pack.icon().isEmpty() || !ASKED.add(pack.id())) return;
-                  String url = "https://wsrv.nl/?w=64&h=64&output=png&url=" + enc(pack.icon());
-                  HTTP.sendAsync(request(url), HttpResponse.BodyHandlers.ofByteArray()).thenAccept(response -> {
-                      if (response.statusCode() != 200) return;
-                      minecraft.execute(() -> {
-                          try {
-                              NativeImage image = NativeImage.read(response.body());
-                              Identifier id = Identifier.fromNamespaceAndPath("moonbun",
-                                      "icon/" + pack.id().toLowerCase(Locale.ROOT));
-                              minecraft.getTextureManager().register(id,
-                                      new DynamicTexture(() -> "moonbun icon", image));
-                              ICONS.put(pack.id(), id);
-                          } catch (Exception e) {
-                              System.err.println("MoonBun icon failed: " + e);
-                          }
-                      });
-                  });
-              }
-
-              private void install(Pack pack) {
-                  Path folder = minecraft.getResourcePackDirectory();
-                  work("Downloading " + pack.title() + "...", () -> {
-                      JsonArray versions = json("https://api.modrinth.com/v2/project/" + pack.id()
-                              + "/version?game_versions=" + enc("[\"1.21.11\"]")).getAsJsonArray();
-                      if (versions.isEmpty()) return "No 1.21.11 version";
-                      JsonArray files = versions.get(0).getAsJsonObject().getAsJsonArray("files");
-                      JsonObject file = files.get(0).getAsJsonObject();
-                      for (JsonElement f : files) {
-                          if (f.getAsJsonObject().get("primary").getAsBoolean()) file = f.getAsJsonObject();
-                      }
-                      String name = Path.of(file.get("filename").getAsString()).getFileName().toString();
-                      if (!name.endsWith(".zip")) return "That file is not a zip pack";
-                      Path temp = folder.resolve(name + ".part");
-                      HttpResponse<Path> response = HTTP.send(request(file.get("url").getAsString()),
-                              HttpResponse.BodyHandlers.ofFile(temp));
-                      if (response.statusCode() != 200) {
-                          Files.deleteIfExists(temp);
-                          return "Download failed";
-                      }
-                      Files.move(temp, folder.resolve(name), StandardCopyOption.REPLACE_EXISTING);
-                      INSTALLED.add(pack.id());
-                      return pack.title() + " installed! Turn it on in My Packs";
-                  });
-              }
-
-              private void line(GuiGraphics g, String s, int x, int y, int w, int color) {
-                  g.drawString(font, font.plainSubstrByWidth(s, w), x, y, color);
-              }
-
-              @Override
-              public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
-                  float z = zoom();
-                  int mx = (int) ((mouseX - offX()) / z), my = (int) ((mouseY - offY()) / z);
-                  g.pose().pushMatrix();
-                  g.pose().translate(offX(), offY());
-                  g.pose().scale(z, z);
-                  g.fill(0, 0, 360, 250, 0x77141422);
-                  g.fill(0, 0, 360, 1, 0x99FFFFFF);
-                  g.drawString(font, title, 12, 12, 0xFFFFFFFF);
-                  g.fill(218, 7, 290, 23, 0xDD8B5CF6);
-                  g.drawCenteredString(font, "MY PACKS", 254, 11, 0xFFFFFFFF);
-                  g.fill(296, 7, 348, 23, 0x55FFFFFF);
-                  g.drawCenteredString(font, "BACK", 322, 11, 0xFFFFFFFF);
-                  float max = Math.max(0, (results.size() + 1) / 2 * 90 - 6 - 172);
-                  scroll = Math.max(0, Math.min(scroll, max));
-                  g.enableScissor(8, 56, 352, 228);
-                  for (int i = 0; i < results.size(); i++) {
-                      Pack p = results.get(i);
-                      int x = 10 + (i % 2) * 172, y = 56 + (i / 2) * 90 - (int) scroll;
-                      if (y + 84 < 56 || y > 228) continue;
-                      boolean hover = mx >= x && mx < x + 168 && my >= y && my < y + 84;
-                      g.fill(x, y, x + 168, y + 84, hover ? 0x55FFFFFF : 0x30FFFFFF);
-                      loadIcon(p);
-                      Identifier icon = ICONS.get(p.id());
-                      if (icon != null) {
-                          g.blit(RenderPipelines.GUI_TEXTURED, icon, x + 6, y + 6, 0f, 0f, 36, 36, 36, 36);
-                      } else {
-                          g.renderItem(new ItemStack(Items.PAINTING), x + 16, y + 16);
-                      }
-                      line(g, p.title(), x + 48, y + 6, 114, 0xFFFFFFFF);
-                      line(g, "by " + p.author(), x + 48, y + 17, 114, 0xFFAAAAAA);
-                      List<String> words = new ArrayList<>(List.of(p.text().split(" ")));
-                      String row = "";
-                      int rowY = y + 28;
-                      for (String word : words) {
-                          String next = row.isEmpty() ? word : row + " " + word;
-                          if (font.width(next) > 114 && !row.isEmpty()) {
-                              line(g, row, x + 48, rowY, 114, 0xFFCCCCCC);
-                              rowY += 10;
-                              row = word;
-                              if (rowY > y + 38) break;
-                          } else {
-                              row = next;
-                          }
-                      }
-                      if (rowY <= y + 38) line(g, row, x + 48, rowY, 114, 0xFFCCCCCC);
-                      line(g, p.tags(), x + 6, y + 49, 156, 0xFFC4B5FD);
-                      line(g, p.stats(), x + 6, y + 60, 156, 0xFFAAAAAA);
-                      line(g, p.updated(), x + 6, y + 72, 80, 0xFF888888);
-                      boolean have = INSTALLED.contains(p.id());
-                      g.fill(x + 100, y + 68, x + 162, y + 81, have ? 0xFF2563EB : 0xFF16A34A);
-                      g.drawCenteredString(font, have ? "INSTALLED" : "INSTALL", x + 131, y + 71, 0xFFFFFFFF);
-                  }
-                  g.disableScissor();
-                  g.drawCenteredString(font, status, 180, 235, 0xFFDDDDDD);
-                  super.render(g, mx, my, delta);
-                  g.pose().popMatrix();
-              }
-
-              private MouseButtonEvent local(MouseButtonEvent e) {
-                  return new MouseButtonEvent((e.x() - offX()) / zoom(), (e.y() - offY()) / zoom(), e.buttonInfo());
-              }
-
-              @Override
-              public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-                  dragged = 0;
-                  return super.mouseClicked(local(event), doubled);
-              }
-
-              @Override
-              public boolean mouseReleased(MouseButtonEvent event) {
-                  MouseButtonEvent e = local(event);
-                  if (dragged <= 6) {
-                      double x = e.x(), y = e.y();
-                      if (y >= 7 && y < 23 && x >= 296 && x < 348) {
-                          onClose();
-                      } else if (y >= 7 && y < 23 && x >= 218 && x < 290) {
-                          minecraft.setScreen(new PackSelectionScreen(minecraft.getResourcePackRepository(), repo -> {
-                              minecraft.options.updateResourcePacks(repo);
-                              minecraft.setScreen(this);
-                          }, minecraft.getResourcePackDirectory(), Component.literal("Resource Packs")));
-                      } else if (y >= 56 && y < 228) {
-                          for (int i = 0; i < results.size(); i++) {
-                              int left = 10 + (i % 2) * 172 + 100, top = 56 + (i / 2) * 90 - (int) scroll + 68;
-                              if (x >= left && x < left + 62 && y >= top && y < top + 13) install(results.get(i));
-                          }
-                      }
-                  }
-                  return super.mouseReleased(e);
-              }
-
-              @Override
-              public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-                  dragged += (float) Math.abs(dy);
-                  scroll -= (float) (dy / zoom());
-                  return true;
-              }
-
-              @Override
-              public boolean mouseScrolled(double mouseX, double mouseY, double sx, double sy) {
-                  scroll -= (float) sy * 30;
-                  return true;
-              }
-
-              @Override
-              public boolean keyPressed(KeyEvent event) {
-                  if (event.key() == 257 || event.key() == 335) {
-                      search();
-                      return true;
-                  }
-                  return super.keyPressed(event);
-              }
-
-              @Override
-              public void onClose() {
-                  minecraft.setScreen(parent);
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/Tiers.java << 'EOF'
-          package myclient;
-
-          import com.google.gson.*;
-          import java.net.URI;
-          import java.net.http.*;
-          import java.time.Duration;
-          import java.util.*;
-          import java.util.concurrent.ConcurrentHashMap;
-
-          public class Tiers {
-              private static final HttpClient HTTP = HttpClient.newHttpClient();
-              // empty text means unranked or still loading
-              private static final Map<UUID, String> CACHE = new ConcurrentHashMap<>();
-              private static final java.util.concurrent.atomic.AtomicInteger RUNNING =
-                      new java.util.concurrent.atomic.AtomicInteger();
-              private static volatile long pausedUntil;
-
-              public static String get(UUID id) {
-                  if (id.version() != 4) return ""; // NPCs and offline accounts have no tier
-                  String known = CACHE.get(id);
-                  if (known != null) return known;
-                  if (RUNNING.get() >= 4 || System.currentTimeMillis() < pausedUntil) return "";
-                  RUNNING.incrementAndGet();
-                  CACHE.put(id, "");
-                  HttpRequest request = HttpRequest.newBuilder(URI.create(
-                                  "https://mctiers.com/api/v2/profile/" + id.toString().replace("-", "")))
-                          .header("User-Agent", "MoonBunClient/2.0").timeout(Duration.ofSeconds(10)).build();
-                  HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                          .whenComplete((r, e) -> RUNNING.decrementAndGet())
-                          .thenAccept(response -> {
-                      if (response.statusCode() == 429) {
-                          pausedUntil = System.currentTimeMillis() + 30_000;
-                          CACHE.remove(id);
-                      }
-                      if (response.statusCode() == 200) CACHE.put(id, best(response.body()));
-                  }).exceptionally(e -> {
-                      System.err.println("MoonBun tier lookup failed: " + e);
-                      return null;
-                  });
-                  return "";
-              }
-
-              // picks the strongest kit: tier 1 beats tier 5, high (pos 0) beats low
-              private static String best(String body) {
-                  JsonObject rankings = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("rankings");
-                  if (rankings == null) return "";
-                  int score = 99;
-                  String text = "";
-                  for (Map.Entry<String, JsonElement> entry : rankings.entrySet()) {
-                      JsonObject rank = entry.getValue().getAsJsonObject();
-                      int tier = rank.get("tier").getAsInt();
-                      int pos = rank.get("pos").getAsInt();
-                      if (tier * 2 + pos < score) {
-                          score = tier * 2 + pos;
-                          text = (pos == 0 ? "HT" : "LT") + tier + " " + entry.getKey();
-                      }
-                  }
-                  return text;
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/Shields.java << 'EOF'
-          package myclient;
-
-          import java.util.*;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.item.ItemStack;
-          import net.minecraft.world.item.Items;
-
-          public class Shields {
-              // colour for the shield being drawn right now, 0 means normal
-              public static int tint;
-
-              public static void pick(LivingEntity e, ItemStack stack) {
-                  tint = 0;
-                  if (!MyClient.ON.contains("Shield Status") || !(e instanceof Player p)
-                          || !stack.is(Items.SHIELD)) return;
-                  // your own cooldown is exact, other players are timed from the break sound
-                  boolean off = p == net.minecraft.client.Minecraft.getInstance().player
-                          ? p.getCooldowns().isOnCooldown(stack) : disabled(p.getUUID());
-                  tint = Settings.argb("Shield Status", off ? "Disabled color" : "Ready color");
-              }
-
-              // when each disabled shield comes back (vanilla axe cooldown is 5 seconds)
-              private static final Map<UUID, Long> UNTIL = new HashMap<>();
-
-              public static void disable(UUID id) {
-                  UNTIL.put(id, System.currentTimeMillis() + 5000);
-              }
-
-              public static boolean disabled(UUID id) {
-                  return UNTIL.getOrDefault(id, 0L) > System.currentTimeMillis();
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/ShieldSoundMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.Shields;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.client.multiplayer.ClientPacketListener;
-          import net.minecraft.network.protocol.game.ClientboundSoundPacket;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.item.Items;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(ClientPacketListener.class)
-          public class ShieldSoundMixin {
-              @Inject(method = "handleSoundEvent", at = @At("TAIL"))
-              private void moonbun$shield(ClientboundSoundPacket packet, CallbackInfo ci) {
-                  Minecraft mc = Minecraft.getInstance();
-                  if (mc.level == null
-                          || !packet.getSound().value().location().getPath().equals("item.shield.break")) return;
-                  Player closest = null;
-                  double best = 4; // within 2 blocks of the sound
-                  for (Player p : mc.level.players()) {
-                      if (!p.getMainHandItem().is(Items.SHIELD) && !p.getOffhandItem().is(Items.SHIELD)) continue;
-                      double d = p.distanceToSqr(packet.getX(), packet.getY(), packet.getZ());
-                      if (d < best) {
-                          best = d;
-                          closest = p;
-                      }
-                  }
-                  if (closest != null) Shields.disable(closest.getUUID());
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/TierMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import myclient.Tiers;
-          import net.minecraft.ChatFormatting;
-          import net.minecraft.network.chat.Component;
-          import net.minecraft.network.chat.MutableComponent;
-          import net.minecraft.world.entity.player.Player;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-          @Mixin(Player.class)
-          public class TierMixin {
-              @Inject(method = "getDisplayName", at = @At("RETURN"), cancellable = true)
-              private void moonbun$tag(CallbackInfoReturnable<Component> cir) {
-                  Player player = (Player) (Object) this;
-                  if (!player.level().isClientSide()) return;
-                  String tier = MyClient.ON.contains("Tiers") ? Tiers.get(player.getUUID()) : "";
-                  if (tier.isEmpty()) return;
-
-                  MutableComponent name = Component.empty();
-                  if (!tier.isEmpty()) {
-                      name.append(Component.literal("[" + tier + "] ").withColor(myclient.Settings.argb("Tiers", "Color") & 0xFFFFFF));
-                  }
-                  name.append(cir.getReturnValue());
-                  cir.setReturnValue(name);
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/TabTierMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import myclient.Tiers;
-          import net.minecraft.ChatFormatting;
-          import net.minecraft.client.gui.components.PlayerTabOverlay;
-          import net.minecraft.client.multiplayer.PlayerInfo;
-          import net.minecraft.network.chat.Component;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-          @Mixin(PlayerTabOverlay.class)
-          public class TabTierMixin {
-              @Inject(method = "getNameForDisplay", at = @At("RETURN"), cancellable = true)
-              private void moonbun$tabTier(PlayerInfo info, CallbackInfoReturnable<Component> cir) {
-                  if (!MyClient.ON.contains("Tiers") || !myclient.Settings.yes("Tiers", "Show in tab list")) return;
-                  String tier = Tiers.get(info.getProfile().id());
-                  if (tier.isEmpty()) return;
-                  cir.setReturnValue(Component.empty()
-                          .append(Component.literal("[" + tier + "] ").withColor(myclient.Settings.argb("Tiers", "Color") & 0xFFFFFF))
-                          .append(cir.getReturnValue()));
-              }
-          }
-          EOF
-          mkdir -p src/main/resources/assets/moonbun/font src/main/resources/assets/moonbun/textures/font
-          cat > src/main/resources/assets/moonbun/font/hearts.json << 'EOF'
-          {"providers": [{"type": "bitmap", "file": "moonbun:font/full.png", "height": 9, "ascent": 8, "chars": ["\ue001"]}, {"type": "bitmap", "file": "moonbun:font/half.png", "height": 9, "ascent": 8, "chars": ["\ue002"]}, {"type": "bitmap", "file": "moonbun:font/empty.png", "height": 9, "ascent": 8, "chars": ["\ue003"]}, {"type": "bitmap", "file": "moonbun:font/gold.png", "height": 9, "ascent": 8, "chars": ["\ue004"]}]}
-          EOF
-          echo 'iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAWklEQVR4nHWQsRHAIAwDH8+gOkuwOmswBL13cCpyhoDKt6Q7CwBBCIKkhQliSDGkD+7MZvJpjS4hiC7lUsoJZlV37HpNModS3a8tDsUATsZp+CXnV/scR+POXmRKKnkNb6LiAAAAAElFTkSuQmCC' | base64 -d > src/main/resources/assets/moonbun/textures/font/full.png
-          echo 'iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAZElEQVR4nH2QsQ3AIBADD2ZwnTo9azAua9DTJvXvQBqICKC4vD9L1gMgqILKkJE5Qc0SAMEMa+xsrJjhe/NIiSwxCj2vdMcIQJ6Ej/QXb+CC2fZY2kYPsBO7sDQF9ZKWd2zFmT1vBSYjI1c6jgAAAABJRU5ErkJggg==' | base64 -d > src/main/resources/assets/moonbun/textures/font/half.png
-          echo 'iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAU0lEQVR4nG2QwQ0AMQjDXGbIEB3i9p+hQ7ADfSFxBT+DI0UAIAhBUKjZEsSWADju+JBZbW+JKiQ/KcWXJk2Ywzru4zE3GsAkptCagvik9o5RfLMLC88ifoES+JMAAAAASUVORK5CYII=' | base64 -d > src/main/resources/assets/moonbun/textures/font/empty.png
-          echo 'iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAYklEQVR4nH2QsQ3AIAwED8rUXoI1Umfc1F6DIXCd1qlA4KB8eb63ZAMg4ALOlIUJeFPxpjJgZHk0j5uqgoBXlXkpQ7LnAiAKi/SXbJDKadthOQ2DlAF2Yhc+zX5VfMdWjOwF7ccrpjtZu70AAAAASUVORK5CYII=' | base64 -d > src/main/resources/assets/moonbun/textures/font/gold.png
-
-          cat > src/main/java/myclient/mixin/ShieldHandMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import myclient.Shields;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.client.renderer.SubmitNodeCollector;
-          import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
-          import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
-          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-          import net.minecraft.client.renderer.item.ItemStackRenderState;
-          import net.minecraft.world.entity.HumanoidArm;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.item.ItemStack;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(ItemInHandLayer.class)
-          public class ShieldHandMixin {
-              @Inject(method = "submitArmWithItem", at = @At("HEAD"))
-              private void moonbun$pick(ArmedEntityRenderState state, ItemStackRenderState item, ItemStack stack,
-                      HumanoidArm arm, PoseStack pose, SubmitNodeCollector collector, int light, CallbackInfo ci) {
-                  Minecraft mc = Minecraft.getInstance();
-                  if (state instanceof AvatarRenderState avatar && mc.level != null
-                          && mc.level.getEntity(avatar.id) instanceof LivingEntity e) {
-                      Shields.pick(e, stack);
-                  }
-              }
-
-              @Inject(method = "submitArmWithItem", at = @At("RETURN"))
-              private void moonbun$clear(ArmedEntityRenderState state, ItemStackRenderState item, ItemStack stack,
-                      HumanoidArm arm, PoseStack pose, SubmitNodeCollector collector, int light, CallbackInfo ci) {
-                  Shields.tint = 0;
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/ShieldColorMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import myclient.Shields;
-          import net.minecraft.client.model.object.equipment.ShieldModel;
-          import net.minecraft.client.renderer.SubmitNodeCollector;
-          import net.minecraft.client.renderer.rendertype.RenderTypes;
-          import net.minecraft.client.renderer.special.ShieldSpecialRenderer;
-          import net.minecraft.core.component.DataComponentMap;
-          import net.minecraft.resources.Identifier;
-          import net.minecraft.world.item.ItemDisplayContext;
-          import org.spongepowered.asm.mixin.Final;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.Shadow;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(ShieldSpecialRenderer.class)
-          public class ShieldColorMixin {
-              @Shadow @Final private ShieldModel model;
-
-              @Inject(method = "submit(Lnet/minecraft/core/component/DataComponentMap;Lnet/minecraft/world/item/ItemDisplayContext;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;IIZI)V",
-                      at = @At("HEAD"), cancellable = true)
-              private void moonbun$color(DataComponentMap data, ItemDisplayContext context, PoseStack pose,
-                      SubmitNodeCollector collector, int light, int overlay, boolean foil, int outline,
-                      CallbackInfo ci) {
-                  int color = Shields.tint;
-                  if (color == 0) return;
-                  ShieldModel shield = model;
-                  pose.pushPose();
-                  pose.scale(1, -1, -1);
-                  collector.submitCustomGeometry(pose,
-                          RenderTypes.entitySolid(Identifier.withDefaultNamespace("textures/block/white_wool.png")),
-                          (entry, buffer) -> {
-                              PoseStack copy = new PoseStack();
-                              copy.mulPose(entry.pose());
-                              shield.root().render(copy, buffer, light, overlay, color);
-                          });
-                  pose.popPose();
-                  ci.cancel();
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/HeartsMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import myclient.MyClient;
-          import net.minecraft.ChatFormatting;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.client.renderer.SubmitNodeCollector;
-          import net.minecraft.client.renderer.entity.player.AvatarRenderer;
-          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-          import net.minecraft.client.renderer.state.CameraRenderState;
-          import net.minecraft.network.chat.Component;
-          import net.minecraft.network.chat.FontDescription;
-          import net.minecraft.network.chat.Style;
-          import net.minecraft.resources.Identifier;
-          import net.minecraft.world.entity.player.Player;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-          @Mixin(AvatarRenderer.class)
-          public class HeartsMixin {
-              @Inject(method = "submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/CameraRenderState;)V",
-                      at = @At("TAIL"))
-              private void moonbun$hearts(AvatarRenderState state, PoseStack pose, SubmitNodeCollector collector,
-                      CameraRenderState camera, CallbackInfo ci) {
-                  Minecraft mc = Minecraft.getInstance();
-                  if (!MyClient.ON.contains("Health") || state.nameTag == null || mc.level == null
-                          || !(mc.level.getEntity(state.id) instanceof Player player)) return;
-
-                  // one heart is 2 health; bigger health bars are squeezed into 10 hearts
-                  float max = Math.max(1f, player.getMaxHealth());
-                  float scale = Math.min(1f, 20f / max);
-                  int slots = (int) Math.ceil(max * scale / 2f);
-                  int halves = (int) Math.ceil(player.getHealth() * scale);
-                  StringBuilder row = new StringBuilder();
-                  for (int i = 0; i < slots; i++) {
-                      row.append(halves >= i * 2 + 2 ? '\uE001' : halves == i * 2 + 1 ? '\uE002' : '\uE003');
-                  }
-                  int gold = Math.min(10, (int) Math.ceil(player.getAbsorptionAmount() / 2f));
-                  if (myclient.Settings.yes("Health", "Golden hearts")) {
-                      for (int i = 0; i < gold; i++) row.append('\uE004');
-                  }
-
-                  Component text = Component.literal(row.toString()).withStyle(Style.EMPTY
-                          .withFont(new FontDescription.Resource(Identifier.fromNamespaceAndPath("moonbun", "hearts")))
-                          .withColor(ChatFormatting.WHITE));
-                  // sit above the name, and above the scoreboard line when there is one
-                  collector.submitNameTag(pose, state.nameTagAttachment, state.scoreText == null ? -11 : -21, text,
-                          !state.isDiscrete, state.lightCoords, state.distanceToCameraSq, camera);
-              }
-          }
-          EOF
-
-          cat > src/main/java/myclient/mixin/InvisibleNameMixin.java << 'EOF'
-          package myclient.mixin;
-
-          import myclient.MyClient;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.client.renderer.entity.LivingEntityRenderer;
-          import org.spongepowered.asm.mixin.Mixin;
-          import org.spongepowered.asm.mixin.injection.At;
-          import org.spongepowered.asm.mixin.injection.Inject;
-          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-          @Mixin(LivingEntityRenderer.class)
-          public abstract class InvisibleNameMixin {
-              @Inject(method = "shouldShowName", at = @At("RETURN"), cancellable = true)
-              private void moonbun$showInvisiblePlayerName(LivingEntity entity, double distanceToCameraSq,
-                      CallbackInfoReturnable<Boolean> cir) {
-                  if (MyClient.ON.contains("Invisible Player Names")
-                          && entity instanceof net.minecraft.world.entity.player.Player
-                          && entity.isInvisible() && distanceToCameraSq <= Math.pow(
-                                  myclient.Settings.number("Invisible Player Names", "Range"), 2)) {
-                      cir.setReturnValue(true);
-                  }
-              }
-          }
-          EOF
+          base64 -d << 'END_OF_SOURCE' | tar xJ
+          /Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4vf/e+VdADEdSVZifbJfBnxESMtEA0wb0jm6VuOQ2g+dlbdORmTBWr/iKZ/VU2V9VKpjFboquSPAexUc0uV/6mGiDPckBX2ZMCnTlNFF1eJBPGWSDFsgRhNiW51NTvjqDkC17cnGJKf5MBn84GONSefIWePW6KLXe+VNOwPx
+          Q/LX4L81OPDiMtOH+7m+e43rbeYzSoOaZIcPO9CzHBAuIQwIwemsgzMkqYoWWnTriL+aFWa66K9RM2cc84uILchVmb9QIla6LAKSwBQYXPHRFil/xnTydXBIYh6+XFK7/kxFzAshnviwKXxTXl80cfLKDPSjyyLHfnQf9sb9ueGA8ItzmJg1o0fHrTDYgvUFs3ZNGg+n
+          vNgMYssQSqbQ00CqjXEYNL664s7FkMCpfHy73kCh1uJ6QZMG7VyKaAC4WNjZkEiumG8JPv+eUHqYcsqekoUhKSU3Lh54PXrkCSPMMpHus9PMRfOCAEmz7eEA9qO3CVtwf4a7/rZwepF8Ppa77F0Wh6vYkhSZusP0Gcdk2I31ub+zmm7Vb8pwDwPVgNZxy9ssgy4Dyv5Y
+          VHOKNDFhUH421Ho8rpv+IbbuB5ie/qnla0ah/aK6migQzGYFGeOEzBI0ZmSUjKCkKC3GKsvh73EoCCcbaslbcqYmQWPe0CH84Mz9Zt7GIEqK4eqhaKEovdkL36hBcgBrJwmoXcavQypvHfpWM2gt6MlJflpQ5yC+afFf9X4M1lAeLbexknQPgbFVLwakMEPgLXNUN/Ly
+          7x7XJCRgVVMzUqj98C0Ja5QejohBi2SWL9b3a+wB+fOW9QzWlwE59QZGBq2zbv1ymsCJDr7TqFxWYoGHBYFqGvnHmqyL2JaRwQ76Ph//0yIyxFFwFHc7olBFJ0U4AEE1oIUoK+eVaXrsnjmoByfJHzIkZby61jAXj8zk4c8dNuiI7dB/9bEOd9XRB8Edrz313ba5gjgM
+          rmQ+uVgqAPrrjNisfr2dNf9K5rr9UYWgxkvnrhODB8YWFMHSoXBnofxh+9WqLmT66sikZFd+CNcsqqKPvBQGwfxTDe6lN8LOF3vZYW6MF+4704+m7Z/vpa94q8V6bvm+oEat1cSD9lGO0v4j07tcBUMAnDVPFgwWrRuE/tCqUJRuby60m/515eeRct5V12Jt/9A+0Ag9
+          TMKQH7LKtXAdaPS7Nh23bqr+UfDKnVw1TRPd4LAlxd1JGdG/09P7zQXIcJIts0BrOiQdEmC79GCwsuuSbdFGTppff+5ssNd2XH4rw6ksHCIpRbxW8AFE3PeFwJlj+OYi3/FOaEHMdWOfS68A0pYHepxsK8Z2WNpTMwj7ykkAdeJ35xo0UoRoZGof+dbTiAKIfcOSKiby
+          hyt86m7W0ct9iifEFIJYceVGEndekA8q32ZL4/Q/xmDbFPKqrPVERxApsHBBwRh+wdmt+kC1+OFTfRDJql+12XbOmDcR1EkT0o3z6vCE8QHQ2v7HjHrFQ8h5YoDnsnrI+alNdVPPa2rlMx/5PC/RHkePw7QxOfFZvJ8kWJlKSTOX3AqH06Y8N5gj534FGin4mYdrTw6A
+          L4lUSRG5xER9xTtUrdvQ2PlySgE02nhZG0oidkZXAw2FRAJPA7evMsYbHxuQWRHSUCmjmayr2VaH1a6k2u7pBTWri0+gtr4MhZL/PHwYOgZBzO8P3lrhlU0tvaZa1IVMybqx0yxY4kL/UGw0jhK5YmofIPvA6EvXv1Dy1j03RQit3x2DkP+Bid0WBPq7f8k7N+Fawne7
+          1F9tShe7HU1I4MrQyBUu92GFThVuY4NM9GujvWsN1dTY8zwWQqIvlSn/K0skgRqd5JxxiZAfacCCiVDX3Jdu2aEDvU80ZRHdIl2/VjWvomXvsHGUw+5lv9mAf9/07ZMJoUitTWe0EL3Zf8N2PjZJl5Cl3H9MG88rW0mVxwrjF1ihP8GpKk1Eum0kTfS5PgQPFGptiAux
+          n2uL2Fu/PPJjlBWHi7VTvXd0hTrKk9SHd53W8jcJLm/XjTmgu0N55cKXRrgZFvFG1tcN/eqQCquKwIdtlT90GgYuxtshUhpyy23dhfv6b4S8JYDwbyWLmGq9xjKLu0tFzRdfcfjb2blNoW5gZc9aAUwC886jlHnSzilTcKs2XDHBnMAdhKe0Uaq6HfHX7+oaEOP3oGSx
+          ZOzhT49RWMjdD4K8uPg7UKN+TB5j7PrB6s5M27vPfe0KfUZ7dRYP0p8qaUwY2mZiLhhk7uGeSS28hfYmbR7B2keCcxK7RVYiKMwjB511Zj5bnwdO9EYrSgYVtGzLWLYT7qemYElamYK9nonQyq/czevJSSGVSSVW2pDMlBHYH78fzJr4Kl3dG4VyLv8RLdXh4e0wTRzN
+          XQTpYp6Jp1YLpa6U2kL7s5oSZZ9c/NSAhHXGbsUkE+BYkLC51REwz/hIkzzphxK/iWAVSr9x9bC6QRW9hYvRm1j9n/YjhaLK4ICLpa3IXwNHWaGwwKn4O0kBH9yi+Q5wKg8RI4PFTIf5PUyx6GkLNGf6F79/vwpqAHqKa0ArF9pxrdNoBdfVt5VOBwF0stZk9YJ3J3AM
+          D5+UXtun/AwAAecSncEqdsZdXK0MNEWyDsRkoy6VpLymr8LwzW2Zfhq/eP6/5Xs0o6DvGiaTh9NtwxwHUUU7noTgINpQRnz5JvAK2b5AOgTzwbvF+1mBfMLMuejhm+Tx44PjUPvTLX3lDWeLs2KKvQzVdctv7uVaKJU6pwY0ONFoZiZd/FdMQRjL7zeMgqWw/tbNf4qo
+          kpZOUc11MocJwB0BvwcIJr0/2b655a2dCgdsjwvBBORE7zqjxp8rPU4BjHzc+c15kFv4crILb9uC0OFHENcgRVzeUujk5Otg9KMjYdtIt6QPTNH2fR0pOUDqzxmUBeB9P6qdSY1GhPniiZj1lNo4FgGVooUSyeaYlE2PDR7XAJdp6agEbUnNrYOxszZY/FkBoJ/2r/Mn
+          E8C4tdKmKqAR5rNjX1bzFoNJySFIx6P1a4C3cXAOuSVL/TRM9wOHrCjkX7GMfv6/nl/JYDUYRT6pPW+0I0yLXhc/+VV38KY2lb2SMgUDNAW3y6d8rFJjUiwxa2rbL97TcR1zRwlK5z1oqmAdJSC1UAsD/TDkVq4Ia53rztQvhUl2Fch2Vj0avjAfaAFQpZf+pyC2kbDc
+          Iq1D7WbOdsLEOVTRlVv8CtbSSiu4u5AF/vjIEqfV5FjNopyvVolLIAWUsH1lqJN5w+3VcpzrsaSJenqcCb8oH/rBkcxEetxYhKx7QATPU7D71qwp+vTv3VcGlwh8LyytTgfkvX7EPkKcu5D0rQeF4eJL4pCBTOMrbTZ88cHycffKZXmT/+sMyQ7pScJIKA5D3GyCSC+X
+          Zc8hk7ACPXmPCYnkzjvhCK3kr0QvCHBzKs+t16G85gyYevKWBUUWKMV1pDZSODmp10gbp/pxj9rxwxFWOmJfW9gYaNtpRfHZXiaSznO+3t9QcnzMzr/EDLEkCfM0YQmqVnqwzQ2Qknlud/LhlSJGltJpoy2mI0EMxjGuEIZDuVovRoFlqDKgBibOImc+Kmm8Hn/lajty
+          jWcjbGyaEGhD0AG50HWw8MnsM5JMVRh59Ah+J20CmZM62B1e+IKFeKDdHkMiDPQ4fbvLoSh8Voz9Obn+xLGSQrMn8TXfQ/qPAb4ANDZTuAScUE/p3rnCd8w012RKAox+u/cl/Y3cfDP8sKFtNSBgYbcMqulmkgDKhRSJ7s9+96eTRPwzEwDVmLKUdO866guQ+28KeDH9
+          Pi+43uUM5y+bY2m/V8XtBFmd+Jr71sfLNHXJ6xA3aKqMT4Pm4X+8XzixW2TKlyrOT8Qi148ga7Qs4yVpM+siVkx1vPtuU6+OhZJaeLYEjn9q0HF2hWjmuwK+tEheOpqPrgg7Kfmk4Mjfum8i5K+H2I/cGgSShURZUGYtyRw0u2UQQgrGneoRX8D+UuYZ2NTicWHrGtWh
+          wCCTWFMzevxLe7H2/wIQIEKCXhRt8FY/9DcPaGQPqV08uGzYI1SgSpaC6++9YbrA8H4MFLm/Ayk8hLw5m1tFctv455fEp4j/xgIYv0bjNB32seFArR9AEmLVmm1jBmxETs++2OJnFn0h/X18yHav/40B1/SakWlpPqjHBIJ2xASOvJ5UVZB+YhgxOLzAWLBOH2kklYhL
+          ec/ca77HImbVe1DPrXhkz8C+ZiESJ+7WZnB4zJWXQUxq2MKqiMaDI/uKruqVR7wsWxoFR+S0SEB9+yim9gJ7wtIyOfc/JiZ06mc3rvKYkGwUvANyli3siNtIgpsRicRQvOx59IJrxYgoO1+ZZ3JIHYuAOsDUvI1rXn7rI45Av3d94hobCKU4N1ckisA67bQVj8vox8F5
+          Ws1S7S7CmylUuMlyZbjqoYeOxymXurP9+3u7mhL/s/ok7pBo2aJ3cVbjep9M/Ab8f7cidFYaaxB/4w0Mu5oauUFfL+WqvnW1CrHbXQUf+eydL6kwoFne+Af0nsn1W7HlRqsCs+g48JGP5XAXBcLxtN756sycNX13DsUPDCjMvjHRgoQUc8Py1Zt8ukgWHvJfVfQuxdFg
+          D1+LJ0eJCM3Vvulb+l9Rn2Ihw8Ow8ocJfljPyzUShP762I6PXk2cYojmkLA5gb9BYCD2fYfWkJsVLVNsZlqF9Zn4SlXaFnlCL9lMivsInJ4tS7vzO8Wfbws6+AklHTUx/U7lKEvBPcvHdem4gbDH5xVVi5F4Z9oR3TEZLQsI5avWF1KTT8TJhpi514KDUt3cQ4N97HIq
+          OLPTeTvnYjpRsqSqw6KNCqDhBnQaQQx7kca30YRK/rUBNYCjH2/n8C7hQIy27p3NTu/FRVN6ZdxxhrYGnFGkBBUBTNI/wsFgUgCWzUzTrbz8Ufq36dRNY1P71INkRMtZ9sp6qI6bbUF8R1UwasQaBhNxxODSITNQKd5EeDLHlKC1yNGG1DscATmoqidwypmkkXf4FGMx
+          Mn3H/OH601mnMGi+ekw5E7tzkIDiFGiMPox6wT0FeADqmUFO5uArjdtR9EvY6pBHzEn3PRR1X987w6RVK2okolCIK87M6XexOkDN5Aa7hv6Uf3vse80MeyN0vBGpWA/8fT2UUo9LWGEQzO5eMUrIEgpy+UEDasP+D35pdYTNE7GpiI4fgfe2hhiQlzzo6YA46BBJCpUC
+          c3W289vJ1nE/JQva4QtmbJg7ItPIPN5ZvqdnYvsFF8wuQu2OkmHwb7IwR8PtF4BBk+/ueLUcB6q33xOb+8Eh67jOUTP3S1kU0lyoWlam5hgFnel6YKHaRMZ9hHM5mbZFmfv3yIk+5ARIzLrNCAEgKLxvZ7T1qnMgPlisKeJRTrdvh8LWDzBfMx2ws7qjLyhaREQCY2vJ
+          SUqFHWLfr0Z/0ye7U0Z4Zj/CLjKpVxJ9ycoSdcicqBg3FLpfKD/c7fKTWk3qlsS/0O87tCpTVlexdulCETsoGNzoOz4OCkVtXccwBQYSuhjAZwAQu51jNGWNXmBgLI7p0/OCgxn1BixfiODUqcJOqWeT/ngsz28k2fA4FoDXp33RxYw5XAcuLUg/uG1ZS3WBsjp79Q4G
+          +7Kf4nrTsXiTtNEOoLPVHeFdZTcz4yx6fCbT9Z8CO1qGuUD4S38Ntuxg4vjIgJvS3uVcVeP7rmSs67gbxtBbBSWjPJ9KcnzzUraHi27xZ3o99kIv9VXLDJJCv4wiJgxDW+g0mJTKuaJiVsBahWM6TL2kZT5gijhxVByTQ2qD2BgaXIcRRrYef+wpz5UA+qR62CmoMIvv
+          lFaPXCrntk5KxHUgyJ16VTYDQQyf6uxr9NfjUPrCu2+CkAw3SLeqlSFfUTLoqfvgieTnFzpiLxxVl2LpgjiFAo9Pb8b2Kq7lRiBIbCa2mu68hBd/DduCIYhGykEtheEBN4yoEYoXNVmbZWfwuZsJTdNPmau2MGBd5XRrJsRwm8j+fjB8mLDnM+qnGEpsGn16bm9lIzZJ
+          rjPHYvwEZWV380bfs60Pf03wURk1OHMuvbTgx+bv5xrgl7bxQWfYTFkGoquUQZEJ8kewafCFPKPBVrPrGVWCKh8Q+mi5Xb0p7YtYnSXcNZ7+b8phd8kiKuHn0ffRmBPxkRvRbiMJWBjo47VkYXN77yydNqzE4fMzy6XUZd5K4SWkU/Af8+Ik5+MObUkSoQ9eyB3rBrod
+          CzXXXdjeRx3TpTZNkcEmmDXEbn700cHY9biQAzlTMZ9rJfzZQI/S6fVcL4Q9lfUyMu2ahOvcM235dtEugzeGq81X94EsJWqRVujpYIOTQNlVLc3gXhS9DChQlTk1kw9Hd/EizPM/TyOiP8Cy9CSzc/HdRMznLEjnMdHgkSH1Lu6JWhAaO4NGUCw9T/TyfBRtz2HXmHqp
+          bea4eU6d4uiDqwPO37imGHh0sF1puAAjIe3PWN5gAtVcmjqWBADGbgEiEQyMA6SQul+ITnwVLoIUWk2IgHuFL3e3s/qDC9axGyKGGjhfGqpzJFQAucA3R5ZXjPkeePCnIt7exMHqlYNSr8DmfG5JYekkV1vB8kyelEVoKA07h/afUdhiuR+Uzj5pesKpdIEN9rouxmJS
+          q2fopcemaYtGvljgpz2UOD9AjyR49J6hUSxrzIvtHN7cHLvSej7Bbq/oRIX7YTFiGOWCyq9FS0w2Mu95R+TmurbcbxQJ3daqJDbFch+dgSlZ+fcBQcx1LUVA9A0ati28ZacIw5uw2fSh92PyEDJ1xBoXIgd/Rf5hrApVvjBGC7MFP9wpQxNjN0FsWzs9szvLDVxUnV6z
+          Lj4ImMejEzx24OFUs1oTNIUh8eDzavuljSb22oQJfM0X4FN+e0qBMvykKNHGUW1Q7gpmYFpRvr6oFyYhI01cq270K4Vnf85XOFjG+lwfRL4SlRxA3fGoCgp6p0HmYyiIV6mXSgsNT/u73as6EWO+sRmzARS+t/FpEuMOFGjCWckK9VMJq0VnytJMEwKyLI4esxGFL9Mq
+          sEy4KQLM3GasJnVORYoSgf067qHjoTcWcdoCfDeuoCizaIUC++rclS/qwX9Fp4t07fzrwLcRSoliNrmf1NLsSSTsOe0mySD7RSOIEPEOI4AHsVTnYMwMAj1XWV7xl7FmLsBkEfOq6TXRndzokx5t3Oxyp9+IEzett6t5HDbBHy8MCCEqy9iUAwEMsmEI/ifIexM2o8Cw
+          kg4MV3aW9bzZMTP6LD23pxmaHJJoctJk3sQvQ5ZxUkwvGYwB0N+HL6SoWKlYqMyJ3KoAEgNAGTtdUqvH/EIY+mlGKNYPyThVYWMuNqIDlNjZcW5yA9klfthaJTF8j9BDGWN+Q50FhdMk+105fKUylYp/CDpYUe6U8otJ9hzPOz61yRtEL1SsV8Eg3yoxs/RefZui/vGo
+          UUEEqFlh24H24xeAt0znkZahN9PB1JGEu4CPCAxWHUivse097pPxDgJSazd6YmkBI1B9k77sF/Y206H3hqNtGYt6YEyp2mhVl7Klz7yEH9+hXTvvggqSn379nl75/bIKzgnOwg93pjAV+o3RZdOXQDwsozBvH7TF54H6g0LzC4MhSrp1eZXIjFthge38AjD5RtC2DjPx
+          ymbmkvzD/hlTu9lnSJcnr9moa5AHE9ljs34pWvekblp+dztM2YnHMtsQcUzKhlEI5y2zYuC2T9w58At0iL8AFloHMb0rwyd1e0FJYsacma0kgMHIvYFE/iB1OYg1y68rCZNyvGIegwxj+9apT5+SfwY+mS8LLSmBGLB+twkTZOIIIAhpYycUcOT0PSD+4jwwgI4W0BeI
+          +Z2NFqO/p5Na2NT2Offy2JB5vGh64cbypOe6br0UOQQM118EGdVzhh1ZSlRhGKWdZL+oGExUO6WtaGvb2ypMsBqaX6Nmmn3sMkEQS92CxyNDadW8CdEY2lA3kQWp/5DnUF5UZxeKvkVFnBSAzBTqo8Kzq4le+Tb+Yrl6oa9zSELB0DCWm536u/VwBkejjJiJvFvRSUmD
+          WMQt70GvaO9xVMVEGpShZi7XqzZEvJBvyLkNPxbesHUCtD0urFRKPnefwcVtODZt6u5vzK5NKNf3n3//S5+vaKq/m54BlChXmZ0rZFrzlwGeaCWcvj2gqZyOtsSuFk40bAOkT7j0qSUTbi/eCyeB4dBq3xF/mcFnZAmofUpei61v2CXr5KGjUGNCK9XWxfW0Cz2N2dhc
+          PN4nGQd/S/ArG9Wfw996ybupWdVxFZQfU6CuCKIeszSIYUqRFxe1x0JUgFfDQy6IorLrRb7NLS3dw3fPw+fgUNtqxKvYqphxOUA5KKEvDaA+ivbJLm3qKZ4dLU5JSZ0Nj6DhE8i8NtbAlzJ9/kPQocYfxLu5ETYkS8ANGBXC07X7n84pfV45ZtsMRwchFsIMFmpB6anh
+          7O75nCK7VsZKDtHPIbPB4Ga/aBOLJe3qjwFdTQFeZMJIT1LF8P1JWOmnm9Cu+1D5A9Di1CEasgDxLoVNQkq2mr3Tn9/ZW3EOJv6Jn8n1Qx5OCH0bxSQ3+6Bajp7bjJeJUK74UuB7OPDvlK3b9vpcXADKj3QhTF4pQeWR/1vQdqlpFTOOjh4v1JJvGQQT7kJFCf0YNo6c
+          Kd3nQWOc0+qiO+uiLsc7Zk+yPGrv3punmd7vk7Do1SauIaMZFP/zuNyF1lw0LUT1z4ku1ZlOOx+dl78LMWYObu/GstgUi6a5TqmMHttjRCUunTykWPIdnnQGMzQjYdAETFjAsAsyl5EXPC8TSQaKSyFZgj2yHTmNPrsWdKo6Xvn97RThoYp1QHVgCIDLM1b7pHJ2JYeT
+          r3s8JS4sQLQi8j7FikuRzq3NbPDrCw9XVSqpbpeZeTwCVVIhGUWkYMFmfZLzVLVqP7H3J4g8RAcMS3BeG6hBKijmdePdBHZV2erqPKwzI4NsNr3psO7Er/UNkVpTT5ZgFKu2kpnK6p7rcT2J4vqfkdAIPHQsA5tQ7U0p5Ex3SF+vBh9JaWcEk4nnkQXVU2ux/bbSbPrQ
+          wSoL5x34f+tgABYqiBJk8UddEpNiZ822W636YCQrGA+X1bzGBCW1gArgnelSLSEMuUbBS9O4uFf3wfzx5la5Go8uYurcm7K349qjgZ0wGitWCDjikpgopx66wmbGm8O/ZSSCvG+RsvVc+B8QJSiaAMndxQQAaD0hQruFCCD4331gpDfdBX2CTyTC5hEinJVxd+EhxkLu
+          8/hGr6cMAOkGrLUABuiSHby0RAJEKuGfuHUWqstfMt7jkeUacelsO3OR53b4p5pLi9hGvID4HGwjnAnISOkLxG896prbjUUjCRFxGLWeWWQcjAmx7+72l8hdqTHP3GX2j9a+1SmEUk+dgkPJTamvMFcJHbnvhUz2xSRrySrGVzJhDwyekqxN1Yf4mBYAznOA706DNlFw
+          mB5GIcYxX+nc6RbHNkMLSb0D+gzHe4R5V8eIOGNvrKjbE+cNGEyR8qM9cLPnhIgETm46EZr3BfanfpC9zaenMAYnzYgkquK4KRCmezGYwH3lSMAFJ4rA2neeBk34wp9DQ8UbQm/yQ8d+3T7IX285HJYXguNPeSuOftbHX1V/ZI20c7daoftLR8AMYFJJF7SXgndtSdjM
+          Y3VLDEA65rdiNj+ArKftUKi1EHJT4QqLYiU4r3mfs2EWiQ+oFESiD09kTvG0Q11yiuDmNw0GgJ4Bn3xuyLixndcLZPVL9oIV2VLdFewT3D+TIhbhYB8vxudM7+JWdq1RMs41rgdILMxzCVN+/fD6goC7AoGvAiG+aJkSu+ecLH44apes+35yKbRwn2n52UzbVfTs+5/Z
+          GKpyzcgsgP3yy14IEPr13zHfS0BYB5BxB+k7De873DlLD1Zhft9wBG4gKS/PngDDHwpwp3c3QV4XQjWbkb9Rh2+wc0kfB1TerRelqxY/v5QR90zVjB3sUHL54mkFi6IkFdC3FqxRQ3IWJbkbnc1+iJ8tdqVatzyV6jrIuUOYFGF+R4cwsVR0VoAxU41GtIGBjGlUCIAK
+          oenco+pItcW+5Xj6Xjm6XMDlxZ9L945pywgmAk/IFt/zb+jVqnhHzPvuqCITez/Pt9QZsCKYIGnv7pgpSl3xNt68AEyOTzQIuVXMXiXR32d4FHVlwmY/Nyv9rmZMRej4D9n6OosuVH0GTaTiiacTPtWbdY80sP/WtvoVUNkrlYc6Xmpa2Gaz/jp/sPt2Cuj/grnFsQhY
+          GpHSgGWMEnhLzkHkOepW2nqnegY9Kt1PChbnHV59bPgIMEtapha5/czOcvTmnwWtle19WtGoyBEWHqkLr/7qdXngGrtz1na7k5Oxkj5ny5bIDK+y0TfZANhhhbI8MUV2bryvuDvJlmt5eBryYySZFZI1LBOfwIvDfN1vsi+BSDF2fyjMOhLWk8zlTsIxAIzXFJJelj5J
+          8gfVCuvJD1l3iUmk7CZ0ghNwX/rHhdxvAAdIY4drf1Fof61rwDbAE0pLLuzLP6iMgIwLv6SLr6rbOOV/tepqutvSOlqXjLLWqTwPcsrc+Md73PVu/qTikvpvvlot6JDWCYmf0ks4DKnGHjqVi2fWbfcb6QWP4kHlWqnXa51mt1R5rcifl/hSeXDaNpYBmNfIE3t9kKmg
+          ZEGmeRzOZktXVbInRvhHLJzQNptPD7TrCLJKbmhc0tU6x3YyR0nv6nTGmwxTBDUVeoNQJhov8P3V7bhdL2VXp2U+mmGGUzM4zfWlC4ghEQaAujS6q9TMAg8k/tJSju1dX9qWqk4jAOwXL1ICphde2Sl5/fA7Nea5JzMy8g9jTd/hePtudS3WzcUaY+aYQL+RUPrLDAJX
+          ggNxnXefL7R24zq+s5on6S/ueQthEYQ5rTn0ZbK2JeR1wjVUfC7hWFdwA+V+SAVNe2x6aBDUgopm3Uem+n/hVNxVEUA2y2yJPhCTqV83iUsGL2/azkbRJJtozooUluV5/IWCe6/LD3B3KSpB1zLQOcMdbUayTEZKtug6LnEIXHqXYsc3Wt095u80FAwp+5ET0QNecsGW
+          4L+nEbqyOZjRoVIQIlblZ6ELBZEmgaWFTLIDysF3BKRXDpd9z7J/QO6eb4STWL7SOG/On/l1+m2MWukCDv/tGLuUU1hzTQwMBTm4BoUxvuTaM5PQhCtMTdDOhtWo9+ABvV+f8eq4kD5KPmys7PqrM57kldcV1MT597uu10AfVej1aigkhNCf0DXVPpzh8kHYQlnXQJNW
+          kkbOcu7m1kd5iP/CywazyNMhQtTxNvWPXU3Q+avMRAwCz2Z3LmJ59kDlHhANm2XZVOoZ5KotfzIIMZ5VgZiO5rM4djIl5pswaLxFdnNufv3vCSQU5aiEOk5drF9ZZIRKUdepqwQugLggx3hgWcNtdP//afx5jDjzEh+kzoHt8zgj0P3kBiMDHD7FlLsiYgqvOdaOU9+U
+          bt0SzJTE8nb1YfK8my/VQx/osBXQS9A2ziDm5N86p4gXWTiejabadDZsX0XtbDFlyDg0ct49EnENI0wISeKKuRMpW2+UTH4Zx4ypkxiaQKp5MKhFWrIhBqC3iACtTDC2ly5M/5Lg9hF1F7P80eQpk8YaWcnBgwnMO1q9WTPTfub3aYOxC+ugbermb3AF/rT2gxouRvhz
+          Y2uV3oJGHRoHnayw+IaS4d0fy/IO2jsfS62AzQOnKyAnM/3R59+dj+s+TdEzURPe2Zw+mNIoTWyK2d3zUBgm2CQF4ZKs33/ZrTmJ16NXUdVr0A8PrkqGjzeO89uA16yykHiIgfUDlaJ/iF3EDEdV7IHvl8eISOsq/qCOtV1oBquJTZnSz9UNvYd9UAYLu+BSJNSJ37J7
+          CbCXThtcBtcRnaiDpZbdxzY4R1AOU0HDPwny260xs2uHTIrWTnzMM/rAny6d36xGKfbejGporo/duOXt/RUHpvjx9Nht9yX4KuKsWDKqB2t5cCH6WEdPUT6+dwS9Ojozjfq2cVZqqrY3qXblCIYI8rod2TbwU66zDLRcUaKxIK9UVPd7cA6ktLsoaZxYWCciT/+dwBYh
+          82QC1e5cyZRszRInSNdjsr6XarJwdgdPOwgPH8we2rYR18EAe5K6pZdqITwahX92hvbfyN02R0qlPVnRiFPQJpUS69IzIz6TPTdCIDixRBsCzNZkMtB9f/1a1h2l0MwahnmYmD6caWjeUYGjBq3CuPW/KTIaORUpVBX1enFJ2xBmCsmqPRc79MfK0pMRNPvurUE8wmlj
+          1lENV1LgIBcwJfPeFMEdUwYDyRD/xG8g5S7psWNrcSzSclVUEBwWJmKCZ72MjRroaGp7RO5MQAKxE1VBMsWFH8BTJMjEVQ0PC94TphFOH1ERsn/fmyV7KqGCGM47Hte4Gs6B1zd6mHRkmDygfynhe1bYglcg5JYvGXlZ6+TZLcxjKvVhAAq7qFETuRmiaoIt2t1zGeSE
+          DfLdmu9Opbw8B2E1BW60ZYcz9VrF1wwyhp+x3mXrduNqSaL2A3TzcSteL0q3dh6X5qHjApySOqSs1gamVTL8Bn6hxkZAoxxLLTrOyUizOeJ/tLin7iVjd8w9kQalMz4AoOGEVQcoifQ8E3Zw9yBbc6d84jKW4fvex3lMJ8aURMr5p+IGO8MZQyTRSWrUGtvfyzstBQ7F
+          FDf8IlhqW9QbCiLP1ArtH88+vqg/f/8fUJA4gVRFPlqIpjbvWZ8Kp8PJyJTCUyCBXjEGihfCvqXhTHVaTsvtQRRIuj0bAUp9OT7g0w6OlzB2QDu0T+3aWbJksyt9jDL+xIrsV9QHiXP9zUH/VyCgRTk4c9XZUTCqoeoFXRiCZBPNR/QGHGU4erEmGiA6t00Ed8EnvLHv
+          td4ZcdhrdUXp5lXxprmhepi1ZMw+DUuB/cY6JRAzlq3NdPfByV9p3SkVY1o1TjASif5rqNBfSDjoJofeC51NekgeBw2ETOa9EZvq1Q8906wHsf5teclu4nxVocAyRHZEDTLirSxTS3Se2kEIcX/WqbRXs3Vb4VBVcZ9cvXkT+ajy6dcLOxyeUEd5WAKJRYF/g8rQXph8
+          gzmRHKuOYZ0cr491nOPoF39lXje+dAuvKjQcUIJ/rTucBS46mIXyVEWPCJU/fBLk0GFHM8eP24T9M6a/BVY76HIht5pTwPfOP6nvLBCQyfNHBZmEEqGLZLNMNxKn/+leeBbXXC8gMSn4eMe+X2VYi3fGnJKm0chpbtNFkLzQIEujNJog43gk/CGDiJkWbDwdO8EyQgx2
+          gUPygFgLQCX81cV3EzMydIyNa9vM/F4+VUORQJhLQR7marQjPV7RjNGjTJ0dnWFSD5jUAuP+3kjy4U89X0drJSUeBrqArQMDSkjJIC87nQXKNLN1vUurLZxqU84hGJHY692PRtI5e5G3XODGzbrVSHK4TAQkrwczssGry6hCcfm0DITc+4jiyyg+poij9DC++EKcqosb
+          nnHN51ATybrthTGVpnAC3Yb0I6SpUqARkxhIsrsP4mdgfWHv9rn2mSvqK2/5096IoOEMXDHorCILoAkHjzicS3xoBARBUJW1+febuDivLTkIBTCHSognFvoP51O9eszo5JYUMIPSYY6pRpwX1RaBJLsPYfYWLa5jb8F1DtoCZXhsTKM/WYRw/YngEOuLGIb2T6mgAuoH
+          u6iEGy9ArsLLuCPw2+l8uzy7jkh2CWVlM/6blhp9S4a4/i5o/4xR8apIUzhQKu9UkN6gg7yC7TKoMl4/Uwcmvg53KVH4FJzNMCMlbDtLS4qXk8EDZ/99fDBDaTNi5KDrZeLy8YU/oKTc3LNuBKLCglDRRA6i320zKa7ncByJj6pyOGirTr4DYibWHHDuOGN53pbAB2KH
+          /aBFv/ufB23QqmRzwyFfeuY32xXRI91s2ZGbPZbGhp7LoJBmn++6C4IkBv+yg8gB5gdChkeQ7qjW+Fp/VA8pmBlGqnG4sNSkhelRbR5wJHR4ap0gP0gTiZA+NkASUqGF+2ZPyNbubreh1xd3pZcovUSIiS9QJhaIETlgT7TFYddq3mcbOrjyAUZaFr5LXi2SCH4jrh8q
+          Lb16JR8NFJC2NOxKuGGcZ0t6BiuOSncxrrZGFY3cyiuLGX1ySEsXQtkqZjx7VC0ae7WlMpoCnqa9gBqwz7iTNs6e7tSwMuRZ6/aEjhDKZoao0Ie8FOo0sCy+d7ODtmIbUMptQJ9Xjx66KLAr8AtO/7OWRFBq3N+kEJNr04oF3oGXMf9OmNUMzmVeyoF8yrTo5wx0ciuS
+          boNWxBkGuJJ65MJnhoAYf5Oa1QhX/J89aaw5Ig+g4OmMnWynICvaKrSaOe9RSXvsOueeUBUw35aIhcqN7Zm4mz5sNDzzFWMgnovya+8bSy84USiCwJLXpTHH6WoRJCQp0rQBKO/f/al3d8Kof9c9ZPemeTBgJD2ZXsWR6QGt+MHFNW+cjINiNWQLGwXMaF5rooE4FJp1
+          QhCiLiQioawVLtweeti6bKa68aLEhmy8wgio5/AvtNJjtfn1MS4G2wKZ+xHALmO8emdwrSHy6TR5952lbs6p+Jw7paNqoe+colYookNZP+PXpXQ1mH7M/FYwjCji0FMtJyftzjt9BdQBdEZ5OUMNwZaedxnldvUbWmBwhe6X/Wx75ADZfOWzb17To7KZRNkVfadgCbmC
+          RejZME2qg1S+VNOMJPlNHRUdUbMdFJNxNfp/P9PpmZpS9zobpRl9ga7qnTryB42GRtQWcl1if6N/40OrNtHC0EsFD9LFF+5LM2j7REgu7PnDaY7QEo3oUfR/s77jBqNtBS00+SCd3RVebziHfwcMkgR9S+2dbe+wIQwAWrwlM5j8+BaAxlWYMiuvumrp1z//TXSTo3f+
+          zUZUUwSOKzzvkM0DmVyEBjC+Xnptet4UPvLZW3YcPEUKMyDg/irq/gf23BV0/5fsjGk0HETFAWMrotujUWAuCAzOTSwdwOwODf+JyxV4hnz6nAsiQ8cNWyjzPUVEJ2cO59bth314llOOcgm1Frnmnqr32ggddMh6i3sJ3j+niJrYb5a17i+gUrErDZjH8O7w8Gfg/wN8
+          zaeFsRMoBOhRzuge7zTpY7YV+Y3OJpBC/bc6zHKKzpoEAO0whLqosVMZnpUePiLPi3H1imNgGI8F4J+RHQRuDYQN+ZnA4g23Df7Q1S3i9T8CJLqXwFtDnc0eW7AssWKKoA/hbq9TLA6DQyKSft5DlgrvdzwXXhchMynXqEw1KxCAB3mXCZAoEfXPxPrmcAhMqSEssOXW
+          ptpqwRvFCcXSUaVjlmsqkrVzXj1C2+k7/tgAsQlyoPUGvCBjmHf4AFix26Y85dLsCuh/WmE5EWbemHzfvv+OHZDCBVKGt1wQ/3BGqN55LR0B6fGQaji7f94rJeUXLn5IHy54Qi9uB4SrK8HqYF05u/DJmffNCmIoSDQ73f0L4DR76e0lsK7ow540TWl6XMqug/soideO
+          GstCZiKaQo0Qo2nNMFNmt3uMcpfqksoI9eAtOvAnrrwLnX3jrZg0V2ABy0N2IGbsjQd3yoXx3PlZO3T23UUeAQrYR9Rk+osuirZuTBdLpnpmF7jZaoAhDqxyo9fqxX2GTBMxG0QYZ184ckmnpVOsYnp/6ST/PEPYVqxZy1uuE2pX/A0Uz9hNNWtoUPFG2+6HTHBYvBoh
+          m2R2jxzWTfF7SwxHU0r4ZlLEYve9xgIBUKxLkXUHc/RsGbCbgFHw+3P7qMND+CuZWkNN6xs/mCWOOlg7rxXQ93oL4MJWAdW8BeNi1lbf4KT9UQUCtSbUWsLfU/4u5SDS4f19X9lJh3ik5HabFynYmTEszFyrKMHfc4NSygPhJPzDU3eEU2r87CXwgVa6r+1StuVUI7G4
+          Rq6F3f3Nk6lPTG4tsN4kcezpoNiRyuLwgJDXBSeSAc/8B/rsbm7/kiECCjdfW4TjoTCk3WAAzdDzqEFhq4agglu1YEMgFiQU1huJDoAnQPOhMhIv9S4Ws+43zteV9jrCC82Uxmt6GhEVf6QkW46Fhy3vsq97Flc5LAe/Rs4e62oUG+0S7AdfVoRCTv5tBQTP5J2NzumI
+          ON+G4lnxHSNuGXhCH+13NI606fD8gW5PvHq2zZQgGGD3+OO09HadFgoFCjPdhT9Oa455fFdU0++nXYzW1udaU3xBmbeqbZE208UZCHGlhSWHxqfkEsFHMscK3hw1ak/f5Hri7IbeIjCr8tngFHC58vWwfuFmmZyN0iUvsLYw5zQVHcpIOEK+qjPW9sMysKO1ENP1h0pa
+          RSxDp8k7XQdHoFyjR0+772R6yn4wrLW4ZAHIbhop5+FlK74PJzoAJhxJfN7W8LLuDjuL8wFg+3dih9yeHn78rOaVqojRkcOdgubKztdZKYHXftliYeW9jjBi0NOEBRS4B8mxCRFTixWdrWtor8Kp1HsHZSPfqXCO5IQCTuOsbQ+TZqNM2odg39mUFIsPtc4vrgv5xsr9
+          cnZGHu+YHaTk+JWdWvp8Sb+toifZ9X3UeWxWYu7gBF6LWnU4gfIr8igRd0senX7J506GDIy2lwBwAO4iMhSDIZsT7P5H+m/5/umncg6do6WsHFFb1KYg64hahkXmyzEeQhmPfLJyNxCFvCJ1g44V6rf49zmkW0YXyOY38eEU+2uLi6D2cRrcyagJmHS4gDelJR1hp/hv
+          6UUs793Znw5lFDeDFgKJs78QqqHgh/i7qFbjLtpoVLsVKtZFuhr3pD6kZLl6Gg3PP23k26nPPR6Fzfdfmbh48iLm+bsYh9Z97pI65wuX1IzpTpUptxPTSCaZ5/GZA/MWx9hP/PN2OlZI5oHxlR0/es0FleNQxW2JKZUSKJQtDzQWgeMCVpztyBkcivE0Vv5r9HaeDgW7
+          /UWzORmY6YJjSNtTiD+d8eb9FvPTMnZQJJpVhuOasgRutDw8KmcvVxKHdUI5a6IApsAddOA119sogqKWGnhdtIRM/QtX1nuw3Ls9uHPdX3O5HOLs+jWC8CTe8+xifyfsO2KNBXIMOvQeSd72b3W95J/2fv9GhinGkcdnF0pCSBGqfkNnOdhCsTeUpP4adOdE0s+16uG6
+          BU/SdBNS+Ve4N2XmWSLehyjjBEWS5VUgqZ2UkM+ybv6A6b5Fh5Q+xzGnqrbpM3iX+uOkbg4ajZGyxv7vVpaSkdWY+fZ+MHIn78FPoXpIcm9yrrzvnDZRHjYKK2R//LeWwKM1eMBzXISslB6oOX+MNilKeKo33gGrtQg0hrCFnRe+kPSVY6BnWn9hwuWQNG958YzsHFPV
+          kDSyEW1ZeUO4DKwRXoYriETl9vAWbQlcahRB75Xx1X04HyxyYzhCFq2X6qE4Aot5EWwGM2vae9lRbwXCP/LRwGYLVC5Hfusiy7q4k/YN8GZZ4KZZytGkQvy0fw1NA/iXwpVs7ldHiwVZcdTAi4oFOkZOrQ7N06ZFwXRUbPVQePe+Vf28+vALQ9j29SzQgCaFyiDEvbC8
+          TwHk9G3RWF3YYo551uQ8exFp7A9jjVbR7oZ+6wLL+m5xut2WDxMxcwYv7BmvcuuXAj3lOTS2X/lbLOfeZqvUUhBUzdXFvCYy9bM7qHvePHrliJpRfQB3KBgxMenlv6k2lhoNWZXnzu51ryi/yOtDaGRuKQhpPCo87Cm5oxwiUWYdaEP0z4ZV9pYfKTl2Y8V5D70gjk2o
+          oO5Hxk2uSorxuYePpO6UmHmUmqQspyZ+polsnYNMYzQH+4mSjgwO7qs5JZT7cEkS/2hTNpyVpOt7+wiY1fivmuBCT7AS/0Wk05xk1h8oiky9Y7TQ1ycCa+uYYoXEZbeXBIMpQRkCvBPWdQV9yrUqIlklxXXOnkEJlrH2wWgQ/IgPfUOG73WbjJvNdQ1gKQxi0e7rHNZH
+          lO1ua9FpkRChUO+UsVPXEoUoCR9lJdtKgyI//I7Yb58SD0ZBTgWM/Uo6RM+FX/EI+d9La5xbzt9QQvW+nGWNDFncxdW3/j7vXzMouUGLJBW4/F9+50SWNmCJRQNprQ03GFpLtUiZpwTeVVJ9eqlo/6omTFMf8PD5cL3c+0NKX1WJAforvipkBh2QFUtV6Pbx6fVw6/x8
+          r5fbMz5MgZ10J4nbBW+JFzNrQBwaQkzG1ZxcVkwWsq1f7MDfQPaHrMgy3gI0XnQ6HpzlmPWVTDHG+xbQCGFJ8gAOPEpcNDULUBnxeQNZCdrOHAJsUTOML8QAhmjP3ta3G/LWPUduue3m2YK3OQKGn2R+wb2QSvRzVvjIDvbHmf+AYCMv/OTjA1GemERo1zGKZr/GU/EJ
+          JTRc0drfE2OB82OKIQXd+kM+SWTAdIWEnPAVwXJw68RMZugxo2xWJDqNaZY29jz3vuGGXxDbJxUMQnnCVXiWWBmvvqffRaxok7Xw1HrxB1M45baCeDSeWG76JtLM2/tWG/c33VoMYWwxvwCIYv5N1gikbXS2ofEpYiDiCN3tiz0/yH7WLZ0GuWYH0xjnXjAZIZ41q0uo
+          AX5yOhaFFZHVCKX7tZkURfm4RgNA5n90wesGLJr3f7KLxD0XVo2KpCGW6fHxDJckGp/8G9W/C7Gbgfl6ovUcAhTxUqCLZLRk6uwkrW2ihcaLe36F1t45/fFVlCx6gWu4EaUXkutijsCMgu4f/ut5i1krWDhlnItS9wT0RfVvHkjhaRMulqgKaRxrvsb4ZT1NNr4TYLNl
+          UePXRMYtSZGaici/XbMh6KyhnAH5HHcmugcaFr4kQbX1TI3CXmwUM95pI5uMEVyNj92ro+TQpqV2OGYyMvVrQLH6MsGs4guAwqRhvp6UVlb8G6qULG33WgY8o9LI25XIAS74rGWJJSFzUn7KulMIf9I4uyBRaUzfC9Ex68nqPNb4yUCMzU7Gcg97OpXQhD5FN/jiXzEj
+          yWKI7EVT4oNChlYuQXWyw2w1Zl+t6By+xUlaeL2WxdpaTtYatLabb933s7MASxu1tVR2wZrA6yRFbZPkPpuxwewToPX4I7hIlcD1K5deJY94hV2B/zD9Ks16CWq9b1V4TuUzM3TsDqnY5MmwOXkqC8Z+veXEnO45Zo7D/pHo7OCAG8UAyUwpQPV8iPQKDEBTPXrmwssB
+          AJxc/ghM5o2qMYy1tjxNIJj1cul/CcY5lqdDspJzteDPPwFKMCu0Ayh+r0UnkkpxrzIK9Vcvcc6LK3uYKh95k4F5QrKUX9k8WZmZQkOKKuRN4WIevd4HKfdbzLuHmiIiIwnzdMYEyUR3cf77beUhCBB2xlMPuxBk09nYSjtpSAEm1To2xLs3oX9dq/MiXrs80TJZczEj
+          umwVYzVN0DtQAqcc1goX3ZraXh65uqp3w7kF+brvweUZQfmASxxhXXKZQyO1AXLmYHoZM/KgOgYHXu1cz8115bUMnpASwp9X88pM9tsE2Ip7gLW8I1RYjDu4BiqaH/41EnPKZncbVnaq6Z2KF7onw4pouhIKBvwvWjpxpzSUe9BjKHywpFppztWwJUgJeSE3ImTGdNH6
+          9Ahx8zYTk//NgAw2dVp/iCzHTMG7lZ1nR9FJMZm+R/UqpENl9SAZvyprZnphjyBVKNcScxs2qmzkBXn0O5l8O2WzN4RtZ/j1zAIjG4nu9S94zY6HB7Rd0PEwtn0/Zk5IsY9gJkOBtK4LbxX9ShExoVBFSI0Qm3GWzcYMmqDWCKweY1amdvxGOYTqpNO4qbj/KwvYCXKz
+          i1oYY4HEoZeyZl/MSIz4jUBU8yndm1EhTKzJmWA8qkvHc5n+O/2k2Rtb7uMEyYfHjBAqOsTe5hbSHh2xHRPU0l9ucZ6Ck/zdXqJBmpjXzUSNSnoTuK3fJPY0stIBHON/WrTA9MdMmCAO8MZ9I4Rqk4fahn2JW1M6oWYGcCR6coxf/xpAGoKnxpM59ZcDa4mrk0sLj/zu
+          KuCCCk5pukEyE9Nx0dO75SOD2ymZPE4OA+BnPaWe9SGXP0UV9zX84RaE3t+kZZSk5/dIgMdj6unoLJT/kzZdy+c/I4uoQjE4KL+yeVrXkVfyTJr2JXtXvfyWUK4nlXl7XhAUkgAxEj0ZRPORabtIAREKu5l4PlWxyFUvqZA4+qWxwUjIOuM991j0FvCeRz0jdOYwGG93
+          LU2bvXGJ1gGE94NWtZxtWppqiXss626fpd5IldCiBx14XsRXlE351rsfcifYAL/52197pwVf1Ydejw8oAhu4eb1Pvm9j/kTAklwCHy+IJpIdAbcUoCPUUhEhfN74kzm5BYwXu3JgMEdqtUIGhk15B2Tkd7/sCJJgQ0VQ1lZN8HHrpSiDl2SD+Brii5+ckqogcquHO94T
+          /mZIQroVnj+9DKw1ysbclp313ldmcLQpeKMeN+1z0ebP2Neok3H9fVgTz/JPh9UKCsuHX+IHIzu+VzrJLh3fyt8WCUN/hVhJCtcbkmdzJ0LiW2FokxsPkDLCDit4a24nXaRY8G35WtHFSIeBkC64uUa6WHj+xluxaKpfLOxDT0cciWXRpLa/FUA7/0mNeTpJngZT8Eet
+          oYlRvTMmHZCn4LK5T0lpHe5S3MpwIp1hopjLBsOgrWmtlc01gIETLKwJiGixnH35bWXBX6BgHwTqZ1cpWGRsmU+xEBGdEn++OWcF7CKdhgkaIyX9hycROFmjc6yCFCk14kPKjchpo9GGBeyryX4XzEVb0CMirdVbX041XCzyHyjfl8FmaI3klmSwmKOpUIK3hJBEomRU
+          NaCIHENjX75N1jPmhZ3ttqfYWYXiT6zI2hB83efjvUCsFtUZwUkBj3+matzOjrMPM/dAmdr6cgeQKAOSOSTTd4lnlzzj13ZXTRw1g6oIRY7N00Z3gwqzvgLRMokVyQVLUZALAYnOtAmxpvSW+ckNd0kO/bAtLWGpoxlLlvTTWN2oikSBD1/j3IwdaClykapXGbPV12Cb
+          jzcASs9tc9n6HBtBQgqaiRiyaHBP7N3hkKbfflYEoartlCCO7JjbiHxqTLtiXTzmukrRh0exECTIs6M1HkQzUG+r5HiJfVrkfShE4iWCk/bk6J45g+2my6f5AqoFn3DcTMkftBq5WlOKenNmOJ9/vc7UDmYlJMY5PRk+KqeDTuhgz/f1K4ux0Xx8OxXId3UXuy6PduaG
+          mPDXPMX3OfWoV9sCtmzlZ4065kchRuOjRBuDPKb8/vBsMxjs6L3IKYyXHtdVuAvTjx/8J5XNZVWyOWyNvRCxmXeUu3/bzKFQduotXiV1slWVDo/OQOGGimkR/TBdAjLmpyN5IUjGcY4HGQiBneThx5LruXue/LT1xOdwoVK4uZdYBnitKanWWFUDEhqgKW3m+jyqmtR3
+          TJ9mpb2GqY9xxfV7n/7r7D8BRVcXvq+NdwQcVnb4zgUEZlp9aKQ3s82itZtM0R84nuXv13rAgqtUZfg8Abm0eB6yyvgnBtBEuYqBo3VOEhRUYsBxQ8WughW1ArLOw0nELE/gYOTTPQDaTLUCLyPpY1HTKWtQubKdGs9iV4aCkEvi7CrtHre0WmXPWaPNd3WUWtRXTGxn
+          oR3E3JgBQKZ1VS0igfaHUDGi54ZYKwWqkJXN1zg1VVsq+ZPzv2Izcr1P0WspF1jdugRRlJ8w3Cpx57JKw9GlHmiXFxjmhNG+xnMoRYyMLDM4SGmgI7Nlf6iyf9gFvyFVPvlAR9kQcWJJ3fvttfzQt1+TFNgVWMEw9iwiLtA+iZWyjmWyLQrzuOXrBRGo8Fw5NDQo55hr
+          KaQFZoaGCfQltbde7Vr6s4gB05BfuBgY+pZKWq6lndNSatDt9hYqIgaW/y0jloubn2xs7iizPI1ClHq4pcoDp9lSpIdIPXzmefIEfwNnZYjokYnM6bJMd2Ss2BzJMVvfshX0++nOf0tj9IQElC7TAudNNWeObWf++QIsHav8ipjCRVCHHEwCvCE42dhPbTDRKpydHUfA
+          m3nHBgr73bM/ivOEDr4gnTXc2pHgOfWsL5lHAcz+H3gu8CyvATlofciCMhM/L2707IFkyghp95K5BtcbjcaDEh+IiZjJraYWW3l8A7ATnLJsaGzwlyOodZ4wY2BFPm6nEr8FUwkNBwQrwgXd+elnyjQnk02yq/vh4G9fgXMKaWhXUw1QPfxz4J0ae2haUqta5gYzfW8H
+          /VWRF83JFws+m++aRAehVMmAmx66uqijrxzf/anaTgbtD9M8La1MRwh7BatlFxsbu+Ei/s6VN17J4ZdhCzeNIhTA/YqWwEKUJpc99ZkM7AQpeLMalRR9eBg9lPrFmLRAIf9/ZaMg2vJBuUw0x6q0fsHrXED86fsfLBdqsLIo/YhBKh+amicgX0F/Be9bV7bkQgcySWY3
+          29VO5RppyQdc3g7003c9Q+Wv2qBtbYW1WfLim2JVBs0edAPDsRhXzF+lJTjW/m6GvLWd9g67xkjQHRf+xIkB7vFJSTjeCwPqxbHSoWL+Jko3mP/I4BlHEO3MRVBeQ0y8Ay4K6HyzYmEs8+vPEmcSwTLO2ULhb/jhqKoPlLV9yzWBf3Cv+V2upDBsPRju6fNakEygc+SM
+          AdvXX6lcM/TWqwrWjkXz0wtQfThALBqGtQK3SxCLXKCcsJt8TYX4OuwEMOoUxry6EqPk+mmSILxmuWsLfMU+8K27GGV3aazVA4ZJH/SRoi3KfLgW2sTdNBP1EeBSvMXQZDj4/sl6sQW6E+ELJ2xlhEe924FMLJUOleSW2b00IMh22U5STopVmXnNsL1IhZK02AgSK5Qm
+          8LhwetCcUamC0Oocc9WusL9ri9x8PgCkpcdQrV9jNTts/SB/CUP9mn3B4XwctqfGLEaHuo7iBRDOFyIQL4s5T+wkJyCzA/o1Tq7eZuJjog4ZJaon+qBSEi9w/5Mep7MQoKEOu7CYZOpdQ1OQL0myhDab/5A8JwpEdqsFyIcDQgdmOECoUwvpRedVlOdI0CV2BO2COi3R
+          5ayOHVTQaoev6bNmLJGbhagW9g6RSB2ktlb/znw6IYrUf/q3m9Bii2I2AyP7MDFqKGkVUZDIz1sjrIQh4AjfANq2kr56z7lYc0TzH5ZmYHHvHm3tHmfLsuyWON37lvxcwUvpAV6R24cv3aExnJqmpywpDjpnxjdAI+Oz4ziR4ht0hbVQKjyTvBds812mr5NbaDMSOD+d
+          US6HnoHdGdm/bPF8ILP9DVcBI/h1zZUHQPxRjI74JlwN0fCtgkx8aBaGhWsF5iQC3SeGI7EwZqaCOlt4a8QW0PTOQfWjcOJlegMc/y6IBhfvq9kWcHTM6ppcp5SbU3UD12KNhsFv3sDNkafy3Ir/Yjb1Tef0LFrr/NZVcG0BQbKwOjJYzgfIReYBOt6L95Yc8FoGu0+c
+          HcpCWrHBxvenWgaX/fRJPb+yEiDNWkg2EgP3ebmNAKjNMFiHsWVcbgaav0vkGtfM0o5Y6OV867u8zI3x8NAcDqNsUs93676ffozTuR4AlG0Ue/ovs/5fM9y/9LmK9RSnBmsSuXE2SNrJMMhxvic7U4VGkhg4HLLaVScFp4zk8PZbB4VCDhTZChPV5x0BHveSKxeXaRGB
+          SIHlzpCM7/55aasiMNTsEWne+sq+AizH7v5TNuCVcVcVMysHPAHo5jxQqn5CAWEnIBasLzopmhu8UjAvYGprtbAMQgwhijIu3MOKcgcSLngQIyCpEAti9We8DjhHPot8PuU56Wu2NdWiPWCyN8zHh9Tbaz6JfaIsbMUs3UqgFue/rIUeGm2ZlSiC8AZipHlbi/QLMSvP
+          Y7l6UB6hNs1c3pgdzFZ4TsCji23bKPsTNmeNFvXOKaaxW9bvRaQHCnyuaaMls4/7xr1T5v/lfriYfptI3isi4IbyOrGUf6O6FLzVEuurh+SSa5iqWrpe/swBB2RlG6bbvhBB4/GQrALrVAMBHZeVy729OkcSnC6Wxs3gvDiOHinqpKPbFNfKq0mjqSUpNM3dNIgTdQmn
+          9CBHXUezuG8jXGyTDN9/HrziO2kQ9jCWH3HBsd2OJekiaQ+fp/pwdguEOcA/0TVBO/D43lt1aotWPQx/ClP4UzpE9WtcjC/nzkOfu+X7SmE8qGt4vqq99EV51QQ2NwQBep94PugcIRRvQxvKXulVDTLr4/ttSp++gns3sx0rDTkPzxtGZVMsknlZ81QI/MiaElVv4WU0
+          oSInsdTrWc5Q3aA6cgl0SaXTH/kIzfaPyT0ihPRIsCTGXwlGUs0xpvt8B7JmpKA1pC9nlDoerUAp5dCQVpmpCbCiiYwbihIZAWqcMyesNAixwx2ZWVHI+6QdjbXIKAXk5JyA3LPaa/AQ4xD+jREU2cNeuU+CapclpFKoeEHqBvSEPHQMKfCTVw0YwPNf5A5NAk2JX4MQ
+          OD2dBlakYitpzyzo0mBEzxslAHmywGGdZPusVH+RsCy9l71V9J2DBMJpulJF12XlHy/HQpXLZVxGwuxHS0qKeJHziMBe3yLa+ZMTIWpMgK5PRCXoLzhBW5rbxnE2KylN+2JgHgVMqsLujMS61f/N4YkvtGLrgdB0KAHzhPhVWBYU1Q708SQbYyLkWaVkfgX2G2Z67mq+
+          IYZuH8GVqRUAhVWrK/jaiFaISPKHkd+mP+Fp046zvvgQkf304wshVUpPGKrCJNW8p5eQPkv4x6H4bNJVHHkkyS5ue7lCc9JC6d7lf3+mnnl0F36pIyAxQkBFipVH4ByOlh8UBCJDWh71ydju3WMQiuGoS1nU+SNBFqQ4PSTXf2DlfyIUyXInImry7I+peGb7tYLVDdTh
+          bGp21aHUsLKCnVTq4MriKN3g6ZH6YTqboo/33c9a4v+sKdfA59Ym6cBdDcG4h+/G3iP9mg5iMvqTQRTzLDRuLPFqf63lz8qDnQ0rBo0c2RSQABROxWPAFzOo2UQBdXLTYJ4nHErnSP+eIi67S39c02UQfJPte/pCHRdiIuFgNwnZgNIrTi7kJfL9NIJdjxhxQZ7RfP4d
+          fsgm2Dnb0VQzp+wtHTS8AT4bRCGoNrIrgAwNHrhHGJUBaRtvwCB6YQ8aBkKANGndK5oyFynSHgoiUf+nmw3X01Icm0NSaFrboHjPpCNVfPgoutv8mGbp/01Nf6mRgxUOueSs2WmnpyswE+aRrdGWS8GAXa8G6wMK9RtnOJeAeYBK9yKQv26h+aO3B0D+vhgn+EcTU7XY
+          yKL8aCkLElxcwWOcqpg1+y4mUi62z3FoeiCEbf0/2jxuQnrvEbcKdvF1XEDgXp5j+KW19VY1xoWobL8YwT+xA29NamZe559qYFX7dB4hj6Go9TOJhAqGaPmZWC57r0mbQQSgioDvVEC19qewZxyAQ6e4KYW4hBQ0/wg6fSbhRtaZdfQpXviJBxcxhtepYXhCvviMMEsL
+          t69gk8/qbjzpRcU9xbXlcXerDJ3FKtT+tx7EIOVma0Rk3VKKm2yhAdaB+HwRGheOu7YATc7XUGjBWBqAZUM4yqZMCiIUHvXxY6RZLrX5/7o5vtG715rzemxCzUfLP19VG1fH74iT1cKAlW7Esr53QaAXAEnFZgzxaPfQ2KrlsyRf7krijVu5NoyTR9NsHEMiKVva0HSh
+          uWVPhbAjz49M0lAx2/o+0GbPfq2lnZ4wE0TW0YqqlSNNzSgVaPKcOt5U92mmmKmBBdypOxDsx01B8hzhL5+QVK6pU8Vtq2IHmOOpB8/wI6iorKGm6ykr+yZDnvGnrbHpr6aD+vpwhktS1Z/DypVtrLAUi8/0QMHyWUQJquwJ4trYm7/ljamt1W5goyPeYmVf8qkaQLWR
+          3e6r0HDvA6qIueXpzoX9IIMx3SgG+qQk1SuR01uwJ5VEzU4ynwSAdUU+64uFw+5JZOzBFINS7A3JbhlmzIlszE18xClxG786xPP5p+Q7PtDJq5IlDemTXldsjhUituAwzwjLwab7FQiY42W+XxILNYCOJD5IgrtKyriHVZFcKMj1LrnCWHXpLzDKLQt9AUoaZXb1FRhD
+          Z8utaLk1p6YY4O6yv2GK0GtBgG6I7zXKw3AX1Fqi/JkWqHtQZkvUoXqy8nlUk1U4AM8LxVrgZF9lDtbMSZJBhcv9McpP5Qx/MVZlQthF2bLhYs5e6y/2LV1I7L+sclnWsA1kHNCVXGVNQrtUYizpT9kwFQIs8wO63jh6DDfRp+VvCUu4tmThior6t9mnDzA/3v8wH5NP
+          WSxtuWz/aoVI6RcNCw+XRQtGR0wMlCVGpSZwKKfSch79/tfpwfWGG1TDvT4NpchYZDbGkTS7YrzotDoQA9ei32KeTikBljE9FhXza5yq391ckxbvhic33hMh8hGDbpQ8x3bQuNCv4S8LkxvnhGSA78yI4q85IdpIqLJUqDJpCda5kQQIkLC92/oJkf8KG1esn4ubzK/0
+          ju+zPrqDZwsq98NR7ghWfrLejLGVl/pL71zdViYU6/NU4LmaDZrYg9Eoiq2ptQC/WHANJ5/M7Hn2Ghi7i0iCH/eeFAQgW0iQKoPhHjfJPH0vvrhhzeXjx2DAQG2t/h0r10xRlH1C4GoNR3UP+xGCYEYBIMyQf+BGRDmHBoGe+TjSHtKaYFOSJF1ld6iW3+y4cnW7DD0D
+          YTWR1Bo9iDB0SBt+U5f8HuvPNxe/4i1WNfx8vNj5UGLFL5Qm8JhvrrXgoudjrOwyIah6GAd3vuLxUz4ssE/Y99bCJDmmnLf8EDJSyxWSNF3ABHy+Bhwe6uv4P+EmQzKDh4GtUZk2RjtaPricoAw7F6fsFfwnerEYYM8xCM4mm9yHXImKTK9kIrxkJ2UeWob92MYRmLeF
+          46CfvnqnyfqFawCPz69yhKS/I53fz0y//Zeb61mRvqX19XGXsSIMs7XLiuk22H14gJP3xxa2/E0jyBWUE1Nf/GtmLCNSJDM/1a6CDQ5utmI05JsvTpQ38a0+yqgRzBmcPeqpdoWh5eKJcucUMxr/LbqTEAqb/poje0jDpyVqnJCdw/Ihe8kP2pAHDT6k8g/CGukv1f68
+          M5b1Hr9dxzwauNX+MoqxlMtj28m6D+4QjLXPRZ4wKKMC8jkncZwbLoFu7YrwLEXaHiF+FXxYXVzxs5fGGuq6Sdqgz7SQS1YvAFgvPttPPYHWSplWC3O1fm99ymau8xki9OodZHYdscrKGK8XhCkEzYBIy4UL1Q5TuAXFhxj/i2sFGgUkc+05iE6n/45r8A2cHRUCpSsX
+          vbhYxwCzwPKFZPzdIg/js2s6MZKwJnkjANVmFVIU2XPtK+7C/U++vlIIdhEaOgarM3qeExYI+PkD9RueYPKtQVJlZur4E3paElMdB3EXmhjmkQc/lrp9SLnya8nNEo3ikVDkH7pRcoPcfg/W3sc7k4rNE/w5xT3hbr4Lwak23m1hRAhRxCBIoOEwFODqahawx+MOk+Js
+          LQyHL8KkFq1HT88QxQiQG6Pw+k/iVqbyeqblw9ueE1KddL1n8t7rrqC2wlU3eph+2bre54tsu+041F8Exftyp4t99nqI/4hNCOP2WFcQ9K+ER6rA8U/xTWt0OJC8GLOlMBV/TR6PXPFQYnCMZMkY3dFhWP3Wa9jQae3R1QedEipwOE94jv92mV0rOQad81LpcrOacyCJ
+          AUjSvtr4NmwqdzD6GLBhmCiJ8dnie5ikEHCerDzMVc4HiVnCYlHri/2wG49MYWn4vjTiD7A78/U8+hRUGs9gHcJnqcwnEQuCNjPhQKB33FuaLqwEaKd5B3IRmcACoh6xk/U+P67QmljRyDenlXGanLqy6by9rq+0uRi3nnIfdMI/t6oUzMmawDk/XGloCmASIWgMdhto
+          GtiDnptLE8c94yQuohgB0a1REmFeYFjUdmpEa4jsUq7NjifoBTQi4kqo+qRkmrHJ8v+WQBXPijN/eA1ZSkJH9RGVF1jdlY/MM5yO7X5slB2ouffgmqE+XmA0jAZltkLQnYzqAmNq4acX57KBSj1miGmzH4wF6np8+fj4B7prQJ4pXTlcQud5AZBTJ8dmN6+Iai/OvvCV
+          Qk/2zRt6Rs+qqMG/PJrCTYWUfoGdgKEXsWeblWIKXRWsuFG6SRX3loHqnWVxKclu8E4XAbTdYKlNryCyFQFZah1rKqicBqIvr3WjHyMqmV6juDmfh+oylIZXlhPpEXVi6TlstlhdZJwHIJK64mtHsJirc9cSnvL2RQ5CVpkDjOvnqPOTOkz1oa0JI5R034VtELQ+7Ysu
+          uqGpSyh4f7kySgg1sTnvaeT+iyqH8wAZyWlixw5huh8PpNMfkIX1ewBlzS22uDHkve35Y5lzk6e0q+VYljMl5DSNxcSRDkp5r43ii1FdMLir6B7mtRywBbc4FwijAFaVRiMfx31lxKRBMfYq55KBwYCV4RXj64a7wY8tsaPbP6DKXNFMJTXHHTKoaSo8oTToQGymc6Jv
+          OWpxUw7P8S0W0CrYPtSP7ETj0b6dlYhizJfcmtCDZryxnCjPv/25fUc/plPQUAWm9XQBEYAXIcjipaIu4uURIjADC8hnVhU3jNVWnzdYTFj8VA9kigox6OXEWI+5hpYxwriujBg5UPmKiapkhMoOMHDJpMdaCEhLjI7PareGMOk/zbSxWTridSJ63gh2qA3chyNDikJH
+          r/hkiQ17dcOhJKvuGpBOv1m76pnu8Rup//WnlFKY8MhWQU0x6km0WulgGw/LSaxcAWZh0h1yScm/G/jmWTkswE8234efqessZmAuAvgfJg8Q8aQ9NUX8fSq365l2aIQhnK/wiuudaqbyWMsEc5xaIcmuLAbGZunMjLB/pXr4thmAfh+wjIWsYo9CE05hzaRReOejv73i
+          f75QOxFHy2fM4HF8oFRg1IrhHK7lSDJYIM495sJMTmQ/VxC+vKT+OptMbgk+498iHo0HWQK2I4bV+lYNGhzwvHGVzWCw5VMqqw3fCaIPVPeTK545th2o3LooBDZ30BSISGKkXDzuIaTREdeQ7l/E1hGYieEFP84VEvMdmOjloJytpP3rTac/1KSoxjfy2i632SiGkS7g
+          uQarLxUgZuyfUyZjwwP9yaQfafCZ4i8EkFv1+Qv87LxDToGmHqHSmc1VTdvZKkWZo0PMW62O2iwLN3+tHXpR8F5g3l4rDA9BZAtJd1DFgZqN/SQold/41GDuDoyTFdvKb14+7rtxGOodrRm3HlWxYB513JO4EXqDlMtKnNqhrFB3JYjuSomSmDDj4zOW1IcITPfGYJhW
+          0panbp9sPQNtODTJqh4DKtPuO50SMl4AEB872RFQxSEWxRrvS8gwr1Xo6e9INEq8UTpjsmADnpW3mMaGdS2ysVKJkkOrQEx3+RVYUcsOQ9DY+XTLssTiz3zQymu2GqJG4VLSAgJOU5DJnGxVMPBAVYkpbBxtcRK6pXmSplr3FVYtU14w0opzOyGiA+g32i/RV4patTV3
+          fcv8lw/AQHxy5SXUgvW+aD8ylr+O7ry+RVYu23wQhDYvzGBgcEaBo7d7VaJG+BxQPNvXIu+ZdwXHBQw51/YyfvohYqMdIEULvs3bjoHpAn2ayGacHQTShYSxuk4Igr8PlBz5LfojKBT0aIe15Z5D3Xy7tsJQIMFHbOdRWGp1QkT6ofxrro7ydizZnxMP9/4l0tyELoGr
+          S5yejCzaQ0If3WF+di3yjGzwpdVKJYmF4ybkvvoJnvJj8jtegxqn7aFyT0DPzNzvjrZbx8vnqMyQpi0amhawcr/bl91HMWcRLXzKMEZE3TxIW3aMf4hwncTrpMTDdNy6NgyXcI3Dp1iVg+/qNShlHuImmKuk5tYgWEFxgh7V1EcXQc0+cHfz6URPb/mmSFqWqGESjxJW
+          O5qAAc3vDEqJZGtR67rem7dtz/YlML7f6XYaeRUbEU7ndQPr8uvm6DBRcnpgDHZGNuJlcd4Fn9mkoQSGpzekxShlvQylxh89odyyuc3n3yovhu/FQCPlMm+1b9x2gNzEjyTDrkL9ZC6/G2/0PbukpUf+IBzB4b3awmpOBFguYCslN2IAeLQamQ56fIKe2S7wRcUeWrmc
+          1WHZ8n8/zQKZo2kqY/sCxDyWqfST/X7i13k04+dKbUMQeJXiIeory0kaioYOyQM7jDyiEpcTQame/CEa6H1UOTW8jWa4ua0TpprqxFVn6mYqaVF2zEvJ03AbqUfqDfKcUPnVNm23EIOzINxnSF6Myc3PvbQwl1cOHPHoUCrnk4mYjKYfGcqyjjr1rbEc7oABuklVkryN
+          x4prK9utgJ4U+PsKSyzxgxQ/LDp5M5NTvrLxE461sadJU+9U2Da+YgNeuIYSrRTIeB60CGgqMr9SmGpZCbNa5t+qhNBac/xgX6mHbypN/YVGqgXSK0nh1n5C484+Evy/653rfa3hrCiTwYmmxsuVK2H1SrdTpqXe6nAcdc7UDb7WUb5xDB8jQp2owWtO78CEAbeuqXTQ
+          AgD1Tg0UL6OfeJpaLlCNOvFbX+zDi9lUjrI4F2gQzcjXNJI/8ES6Er2Fg3F7VZMZyflR810MmNylvGal/BZwVbDmRv+aJHqIozMJMtUQOl2brONi+3hM6O61TbkwTn1hZgmZQDJYosjyJdo9o6IyWWk6rv/0p6DpFU6ioUXc9rcfaRE9k5JnuOSUuPsHRtd8YG2JU1uA
+          YAadN8g1yu9ywGxS81adAl2OKbvqQFLlNAKk8be6NJ5YD2RpiPZNxwfqeeWAsWZqVtzti3EP1CubseKhw4Sjb3vm39dWDOxTjzYpOFaNm+CLkhhKj/c0gf+B0JeSXV+oSD+Zo04HY80YE4VkT44EueV4rd+v33U4SQxE8tLBPZ2tKCg6pE6/YZ7iCeNtV/+7lqV9SWte
+          rNs5dL+VZvMsCRuVqh8UZ2/wE9MXvpSb01bXdUnTeWfRj6by4j4MLCGt0o6c6Ncxl4wZin9MWh1nGUJCgfgcHsOMEFfPSzCVw/uKLucmT4HdQG5Oy1UFxy8RXRGITitl1C0Dt/oCn4Cub5gMlBgWrniprKqQDaSe2zFUKYFiOLIHOzPN0jLAhzSJtyR18ED/Z3iOrKyb
+          d/17DtmJk1/ATLNnUxmCl7NJI6fUH/QaYnKXK2JsWb+ETDwFzInfFyceDfjh2VhdjfTrbZLbOyY6/N3F3BJIYPGc1fq7cmNLrzkRaTvmmb1dF6F+lfV/Ro4V7Mah1KO/FD4YNrJLCszcVHkkJwaauhIOAI5+u0MNF89EVuzYBzEajWvyfXacW4jHjK2oNddUJ4ZizC6J
+          CtZAYPbbmDTQMYyPYxrVBjCiSu5cHgB0kwsbtVi1xf0HhwvAulSv0nVEkdlG3eAPXSv3dFdF/e11PjTNxY/hdJZHkrBugIXvOsLb2kWvB88VBQWQ/eLcwUQqAj+lkftXnih4E1aOBPR4itEifB7cIXD9lIEDYhKMB0BzY3AQ/ftH7WVMnxhEbckidACEml9KFHcMTqRQ
+          PcR9QYXtU0sT/aYPqTQuPBWikxn6kG7XkdVPOKML1rg8rjyrOE5c80wh3F9YxX35sueL7sEQN5i98nGKLz7V+voC2AOcIaIaAGGY/+eIRIOutialcFcxokN4+iAWcFnFL1uxFcRYfCZ9+g7DKITzOnokz+eKvPMvVuvOrSbNRM4jA5BDmRrvdyFI26NLA+c5NdKzMVvP
+          p+sHrVxhP6mE+OcBZVjNlwQ6NIpas07PkxvG7jX5CguqnA6VbdykpFviapZWNIqdqcEVVL4YJGMSRFUmfyCq7Idx8R+ytocUwju+aVWxKyYlGk8LSmDuHRmLCriFYxK01oUgwg4QjOOuEQ9j2vMdGo5SU/Q8rkfcLEESfQTWLswgpbZDXVWIPOCyUdmtXxL4kg4m4b0G
+          VyVoRYBttAIy5jHH1aHBSsl9LNHiu5zvTi5OHbVIDSjLoZePHXpOs3Ub7VTrFyTFZFosVxAbFkTuR9i9z8gRs7Hr1qO/KglMsT2zC5TfcuDAhFraEcBVA0RFuZ2FNTVe/42yRuym0Rqui/I/ORAfIDAe5zV+7OJp+CF70kwMdbUCdTriHvcJZGqTrvLk9k+2JePWI7ZO
+          pvgZ13zRxTJI1N7plLQbmDdCJOp1KoesORSzwf7TKb/o67RYnLKDWnRW/VGb6mVMEHHmenqHAGM4QuWQrCyMsbnZmdNwOGiXAuoCG/RKbckR/F3SzsCOU0twt99JuG98eV8aPcWEvx/PSGfdXDyumXGUJadNYrgL9Gpho95LiWFt/66w9QRZJyeB8YBpOitF39/Q+VPe
+          9u1GNMjurcUWjjdF9ZTUGVCzEorqINaCGLn+Hx6QsH1RpfhnmRbDTyDtiWrFdhGIOsKs04caaJ58C3dDP+D/zCp4ZGDJhTav46HancpkFpNaCgeVVd474x4JeCdQ4+HZj/6l6ES/gI9SXUt6hex2CVEbYtwLLdzVX0wbJmsXdMsMXNzqwAU6wN7Np9Ub4MoNNVVkVIcb
+          5kiRKH6Mg6FuHhkhxxMWs8Rs8nJrXYQiWuaAeG/BRRxoOar5dq0ynR0WeWm2Dv+LZRMn/Y8M4Ve/61oAD55vveTOcnGChc2pvGHiIq+tIVR217oSYaUsT5SK5fTF7uo0GSWtnU1Xa+cFydEwja/+nZHcpE7Nvxi9N5XjfL3ZBEnx5d6JuJnB+UV7weVQauaoBQx/Q+YZ
+          3628XUQUYzOJkEzjHCMspAdXor0/+oLSG+E/hy5wcVmuVbuCsnZeSr+wlaCLbEvePpzyOe4vRK7irdS/XUF8R5QqR6LqvO2jfaUS3xsZhR28lIoLjB0rr4/g9dspkZ6tBl0++DTlaHjeupypu3bNcE/eveHfmL/7U6jJrTXfV7x6vl9n1b+wnqp2MwvqpL/fOImjxqPc
+          m44xSfnfISOErSHYLWRoS8/Cj+nRNrG1Dd2xRcS/MVD4omHf/zqkXkCtiuwon3sbhtJHb+jEZXN47VS2ALnErHj8V4gHe3Qw7SPCiq1wpJRmCRPH0V3AXaggS5yz/OGRYd+1Q32gjVXffY1AYbPKpbRn84nDd3dyOn16EwaA50RC4EVKS3LkJU2StZSzqXUoZq6AGwQ0
+          1MTDulg5jR5e3+NUWJxV5pKMCY9rEHV6iw1HQSXCVHBvWJw8dXFPp3/q5UvWTAUZvdPEdu2xJtFXGai/RaNtL4FgP+4e6h2Mfy3pdRLLrWxl0hfkIWFhCkIvRZB/UyxjA9gDWVIOOWxJ6Hnx5QWXyDZM+Xd0JRo1qqNJ45P9K89cNHFpktVeiyPZgFpGBfeMPEETm8aI
+          d+Ukd8XNtrWdwOcvWni+vIymyLGoNFNT7II5qyyU3BZ0pX8LzzUZEgnMtJOwkRbLDplxblJWYsZdHGIMZRVc53jnCjIZJGoRpRdWwUy1KSiZX68C1w8N7xHvSA1v1B+0W+xFhcDXZvBwEUjXS62W2maz9POJKYOK8z1iznbBjZYHF0+fUUhHsfixmO1QWNm0ZAIrHg3L
+          qumGvXoI44XxSDccd7UX8x43wpiZVVoBESpQIOec5arZ1UUvxe0ort1rqFEDpySIg7kDaABJ6yh8Zo3g5t40t8gX7Kl4ZVVYNy3hVZ+2AiIbV/q9lg8yEWd/xWUJaexsqYCE09enp3w8oXJraqKJf1Ts059Ujc4AGfDH6qHkbm3BS/GIDuB63meCFbAXMjjL4EJ0iJ7/
+          T7CqFnrLfBwnwFuysOuavEpnt5DXQUOrAK7GGrvE4uTR1BYsK+tHf0fcIUYALW/lWwHPypxqiL8yiedXqVSvqj0LKWK08Tzrim9i6qZQ0VWz15nuQWypT4/MF6LhrUNL2Y4W27BgKQzwylcP9EJCK6qY0oZJN+Smgmz00hrTf9fVZBJG280pc3h0eV5+AMU7K7iz8pIx
+          MeSpS6P/qilxmmZ6jnmHq8AjLEcE1FuH9gxDbYfHb4ZDCdtseY5hQ/XMThmGYY7pSG7HGDvl6sYg2zKJLTkXm6QPkSp+0m9kYipQqQLUTlqJUherGDBUYkAEXQryl269qEnLg0NkKfHeuZkuThMG+pLuXrfs63EvGXtCHTghK3KFpdgD0Gysovp5IGyOdTcv+Gi2RfWW
+          F8d+EsZz0MCQCvtcQkyfNPQANt1Nafku4e6Pfx0KxgePIbVWgm+Z3ggp7cEeeN+skEdPf6yWnE691OGzoiGcydyHyyeUWv97PAPbPQ/rLbidA4msMzaEvmL4oTYPoHWzz3Toj39+cPCnTmgENdVeMmxAv+PFCeAceiCr3f7TJd53SvACXSTuaIb644FXEPLXTa8i4+PK
+          DeWiGU/9LQe1RrdqFzqvnjonwTBGI/QGwIiblFSAm98aoMoDU240uO541/zeOF9gyBbHOiSmfk93Kbhpctj6anwFIysC6QdyK3yFg/geY3fO9GDlZCu/kxcCxK6uyMRe2EV5oGB8UBVpdD2zNWv6rpC89K5OnddXgg7i2TI5+gaGEnkEAP03WVE7NE08UKUdoOCtCreB
+          qGSwH167MlN9peTmTzOn9nHpQi5yuSw3vsBUnD+ZF9txiMm3Cr054GO/V4bAJejRKCdkV9ludnT/UFo0v8BayWEq5AVJ0XSP2+ppKy1C7iJ66JOVpzG0b6967xLqcV95hbriUrVLHTmIW19gq0Rr36poPJuZtVpjNLm2p/P7vKNsYxa4g+0KAMp+lCv8+35EibNxDP7S
+          PiaySwBD9rzwVouBo9U8YfjVgfByRUELgt8BOdcnX5O1Fut+KFJJ3WM7eNJsMbJmhcizMsnzplIEnFNqd+y8inituIylhRwyJyvmwXCearVDJBJn1Gr+KZvmCIKtZUMvPll7z2LkfaRe+R/JlrsnzM+2co3Dt6pmi/wmm3aLWXwT6qyS4+g+AuIadW8lam2xPGuPAhNH
+          9tAbOPBl6EQH1oZwsF7V7ZAdBj5I1KbBFYylqCvuyIhRrHJ6Zf+0kYmIruQbcIm8Oh7J3CnQ7Cio7lKX42grhpnJfpNZ5cluj5GAnqEAHaS8J1AILetD0H00ChckOUiKacw76XWhULslfqxbmCHdFwJYRsMlMDhrdbrk2vIwcV3lnitVa/DWwz97Gk1rVstSBQGKUz+g
+          C4u20JFdVpL1nxyW03LGN7d45D/7VmDa2zflYlFZmuBaarA8Zo0HM0SZpyHa+5FSnuQsbB0dW851vtvhFTDhI0rem/hNkRd2AFSU2HdJ99ZVZzXFAS3I8cVLC8xVaZ/jOTWspBXbOz4INqScsdrLPH39+WabsPtzd+bqvuOxj/TEr1xctcfbWdnvx6xG/SBQqTSKy27h
+          1IUi2yOugAxNnPREIXN0cebEx3sE9hDpfXLlQPWl8vyYfvw3sZfk4FUQIBhHiThF/z4PaQmIqEQ8+WaiFxf8KMePRZt8aGROTO4Q3SthpsHP36g5BJZUMnKqn4KoTsQXcDgoWqtk650h4egHHszveWeOwUR0JfXqZbnPMIg3wVx9rVhHknswZCIN7+96XfX09bJRBEOa
+          FHxlmi0M+pwly/nz8Ol4Ih4hcMBZirGUFUu1+kJhO/DDbR28iHrBEdRy+DofDdOeR5ObDwh13PXFD09Ub3azeEDUNbyThHIcCO/GTJdqguVojSguQ/X2lMaMWoCVvsUbAasH1vAFie33sgS0hY+2xWSN4eGmGSmjJNHRF61RYvjvW3hlGlWzTPkZ9Ya/k6JabY80xxC8
+          b57LfI0YJx/nlq/4sdh1JadoRyrc4gJ0edVvcotUDXrftfsCItcnY6xGpRL4VxhLOjnYF1Fv53WGhna0IPzBweyN4tCGfK6DAX2dOPP27uL5K4TAHb0v/2p5rqjF/iwn4IOGrlAIt7cVGVSkSZ68pC9ZNehHvBRrFdTMjHTMDY2eF2It0EF2pFqbXKF6Z7fz+iXHPf0T
+          cyUocI4ZAHr83HU0slginUoU4aHoCe2kYnxHMnQZq+zgSHEQwK44t2gTyOnpnednzHIY7dzGRhFy7nr3Kiz4eNIPiIwrH+Yf72tnvcKD9o8xpap0qypcQeKa/d3pnSQmRWGn46IRXCu7eQw2zcHSqhd8vD5aey0zZMaOc/Rz8BRu5ZKlC5N/IA2Lh6ZsXeMCeBdWjiBr
+          c9B5lgHkvAgIh/DMfzVqoI8lMwamm9bctzmoYmOLqnAKI6CsKuy+jd2kQQF/1vB4lHJiWmPPnLUubjffvnxHXYo9/4hzzUnOFWIUQyN0zPXmKQf/gpStL2FXhTieMFyCgcj8KFzzsn24HvloRzHkgbOx6f9k4Qw0qlZ8NdUnuZiI/GH0P62K97iyODVUTH6ASLvZHOww
+          USJNbkMTLCBkmGbsL3e0aQQIhm1lzDm6S088yYdrfXuvoOQ3EG9ZJc94GML76nosSq6fb1JPFagRoW6jQgF7QBPeGczL5ijzLOP74e+2qqDT4ac2XI/Xst3VcTJiRr6PRKqWYN5yAeZvPh1B83XnyN8wVsAES/UsNbbcN9Dmha2zXNt51obDLHOnhsyRvMGvj1kBlBvh
+          KeK4SNQYk+RiZ/8CLSyV9hfi7xrFKQ3r1LFMT6vx1rKJS1Osbxfu8G+GQ8te863TdxKZ+HK8ngQRgVzgrzsrHLdXzky9ZtRjGyNs0Lvem/3i7kR3xkkt01vFIaIkWZyeD4oMwsgVGpwTcHw+2rQ1VdkhgMnnfcZaOp1PHkSu7Rly9/t1v6B4y4UsUK+7O15FTySuxKIg
+          uFbLRoTuNvP0KjUmfHS4Qwow0jIHbYyquU4jSyBy/DgqcFAv9g7LQxgl4eji+m2sh+t+WAYrYLa9Yob7A8nLYEQJL20/NA+wae1iJZrNJ7e+6Om4QNE0+q9Cgl7JiSkKfCou8HfXKCEyP2orJC6lqqVZtzVGwZJQXxhjpj7AWEkdJOXbkCAG+p5zDtO5Scp+OB2AkmRr
+          oI8TIzb5bjHcirOycv/p4iHBQxg1T21tuJbP5Nn+ceiUncuPEHwsb6mqbMXQ85Ofbq0BqZ4cYR+dQTivpPNiXMaCKN4Bi9g404R50j95p1Gr01hYtcIvGi9/vnt8M1MxWcBRkvXISRybLcq8jlIt9S+PWMZvaJ8bGbQt2ibikG4NooiEsUVnfShNPKh6+V2uUusfNgBs
+          9iw363JhrSpW77qRTULyFmvfZYvk13T8FBwZXMpnl+U1TuzlfBnWjpGNdTx1CIK5zuYoe45XuUgAFnTA2P60Rf81M2y5gvE52xhSnxLiX0OqpL27zhbjkiL58FjS01/IisbbhXjIJw2D+oNXUc9cXlXQGX3ePFOWYQ8j+i+d741gS4RsC6lS1Hq7RBQeE+bauh3vhWYt
+          0ajVxPV5XLBZCDQdEYSxHqpPqX2SbE64GSraX4pY0KJ5dO2/nrNeekL5ptS/EaPUh4M1gL40DOj4z+ADoO5Aawr98pCpiSuWNtZsyJmVUVMPrqXOdVSoLW34drv3eqJLzpPP5XQlTciuzqiqzMohKXClq/j1tpJekxmnzzekdWGKyy1w9DcjHTNyBWTxmlHS3Zws4kJd
+          uMoyxopwd816zeHKwkZIyMpvdyAUa8tea7kVxiuW6x2f4HRzc+Q75eqvVlE/nCWAi+F22L91yr2LMijSk4K10XjkEuAFhyMylbPknPDObWspvwtUasS55Fp3aEyk2XwmBDhDHk/A6lkq6ahjt7oqx1Z68AT+yDPSaDjBpZebJpO/3HBrNqaDqHFTOZAbibz9VscwY1qh
+          XBmRP9djtbfx9XrcolWcJcitJbjU+/wXF4iT/+W0+FqxqOPt02bQKXCSnbUTf/Vbbx9JgcCa6U+pvRY0nJqVPMtjHjeiONgoQ9WsCuRhrh0QG0nCg0fe/pkNJ/Bnt+h43yAm3PF/SUUa/erf37OAJE+xlYe2J2lkYfVTRTdq8zKFFTNprbS/Tg5q3TfEFYFyYdoUGKG4
+          A98xL6gAmcedZQld12p3NBpQL0LmyIbQyfPrlBs7/F+rr3iT9r0pQrwLTUTF2uDMCJKmH+fL9f7Ygg4Gp3MqFhRqzayVVkwVHUBTLP38ZAIIF6Q6CXj4bGEDt56CpxBteQ5Myqrs6jp1Zaq95BfO9URbreqwy33Fhgr62YihefC8p7ztxmwxF3CA+eEzv5Myq+fnUBju
+          Qt7EWlyjrKQWBOj2RMKHNljvfjHZPkgg1eRgGiwKPivhc2aMn5H0SIPhpohqP9vh8eO+bJ1lLdE6MOr5QVQjhFK1YR+BuZVK6aFGWBjHGC8zD66hHP8CcA6ckDExLUpfhYkI2eZZsIeIGBTKyoY2dRCOWXCFD2pFz/69B6JlEVSWEKtjFMGT6vGFdk1sGJD68SuoMXRO
+          /tGYIBQzbe99wDxFHdgVmIzd/nbpuF0OXVAcGOYMhmZH4Oi2VCczGjVJeXDgU1eYE/scRgdt82iOqzEZwhRZQLKnAB40lf63oCtg6aqb7bmhX8EykIf6M105HGDmkkfPTG9DJB8WrdgGPxFZEH6hV0LaW1rOOhE4sNzYp3U7dSsJdn/4I5XSGhoOyACj77xQnJVBx27Y
+          5n0hME63h7ydGBGWO5Gi8+BbP89z7rY3oO73YqcvSHLxQFfqZ/ZfZHDzkFuPjqeL3xPSba1yzTbO99AOxr/4R5MAc2kDgzYCCX2nSSMLJz6WO+JAfqcO8bFtlLfdjUguin2c0f7yGJvu1/SA/On7uU6Kh8Jsp04uSAgFRnbHxu23pl5fFb1wtqswyfUQ74CMLmQ69+k5
+          +9NYA3QY/Xen7vBt/sBL07uKj7+i1Bx0LJY6ImpqR0e4Wb6aHvU7k0OF2QdCZrRWGOgF6AohurDq51QLBj+ZVnZK/TFMom7jxk1NzD1ufCoveZO5cemix0qy8p8/hX9n5/J1QlUaPb1Qb/7xZ/1JGddGqf62zr5RsaORZnNgwiA/pykXFGJcuCako5/Me7/Ujgp6IH8i
+          7M/MIiOKXBcFRB7RgQIqJWr7p7ldkJ6Jr0081PX9PBJjjwVo3We+Cp/4a04726Su03CPOOKpKhLitY2nOgv4oT7TwBLAXDENtR8WPlHVl9lWtFBP2bRTYYn+KpPTOPZcFMu0cF8efrD59zgR8CKVF6cqL3fkBYXuJtf9ks8U8qy1DT1SBEtMdzV78sOzC5+3icHQPKK7
+          kAWeguRO0y5VRotrMeAdFbHH0Qd3nVJKZzXgIUrMpRCU2r7YXr/52ODkFH9P8PwPqZn6cP56vMG6j0QM583VgyEaXCrlUFDKY+eJStDxtseV5v1s4WwGU2DbwiHeZTEzaUhRM2oqcfc0wou/7cDvMhMLZfQ7dPfMIHPwF6iUoWl+Bq/uJPpAQ/vihD847J25AyWtMlgx
+          Ry0rolfgiNj3anrj44mYE+icCpRpYgewNfo1EMkc8cmlcgrcKz94LuhLV3xFw0TfP+Aq/AYDwCuS77jk4XNqK1YCLLXPNgoUUz0nbnOmGcYhIN4jyedTWhV3JtgvepPXknpjRu/CqC0MymBkjAiaPqHhjmm0Ak//BYYWYGGcl/InLpbojwVofOAWv2bAiJ0PRXAf7jbN
+          eJT1LnlyQE3kzqsBZCvaRkX7m81ng9VlP0LDjqJrB0b+D5qP//6sDrmdlrJl8Q3xcM35MLQUeeWvMvAXM9QrZcLmwTaraIxXi9dNi/Maaojuip/ulEudcLLH+LkK6dPyt0zhO8xR/3S5u5KxJGgd+hfL2dPmjOOBrV1HzjquNqAF5w5wEylVHj0HNTtFnDJ6gETCrvOA
+          stOXhMtCZM3GXrPaAE6so11WYNUVvfCH5m8kxgSW+EoLz95GP0z7LFbIK7Tb8Uco8niyeyGTuG1WjrSLzvXQ9xy4U4SOxm6M2hPhwYSDuohq7cqvZWEm1Zb8Dx9ymPYgY4YnXwqLex4ds6fvGvVJOU/TTzKnYY4RPiPn8aeqG2hSWlL+K0+Ey+pMa6/qKXx2qnZ6Mc/r
+          VqJLAmphK4B1I/ykhlZcU5s+nk5WiicMgIMNNMFidfEqVkq1JQ8qCdLieRcYLIJABJgjG6lUS5ivcHhJBBcikCYuRuAt0syj4zSlDUrUhUhbOyEF4TeeQyiZhy/DXZsILIav+9omuCnGOrXuXCLUyRdVBZIl7ka8fFGbtTnTbnZzNb5aZTnMsUF8fw1GJGKZVGco+/k6
+          LgXN/zGhXoBQT+TNXd5tv0FWB5671uwms2u4Zi8m/Omb6n8iHN4bHa/pAh/R12c32CpGj2/5F7/rmIQRZTV9tJ+aTmq0+rDn/Acn+XwvkVLplKmTTbCUNFjXqhO7jgvwzmg94mlHLJorXu5NWeXe0e26AvXIEyysXHzxSNgvaxhSEBGP7RWat5RjQSiJYLiil3QIiR9p
+          HH+1sb4PJKpHICDeYkDBCRudoOk26xxNxTIGLxwrYfv4gjJU+18AaRAK/3CCpaOvSMUf3nVyUFFqkT1VQAB73Rv7P7vP/QQSHCXKgoQBkIGd6cyxfD2BOFv0gu63b+2qmH6P33232nO9lN0abaquLnvfF78sv/bXx1XrX+eiqE0EqJwz8vI/ZgdupbOYcrpZn8wmAlWB
+          9N3wL/OB/54ZWGgeRNIPv2utnXo5bdkJQz1RQioaysacBK2ym7L4x2aS+6qV8dvJ4KPFEBUUn1H2xTE9aMBEbUOz1UETVa30YncpZa1g4IxTkoyKTHt2KMoophBa6PHRddPfcQNfRWtL3eo3PnWZqWl4X8zv87C82jnpnmTPCsPCK27oTEnBFCJQEDyaQYs/RU0Q3S0W
+          gBKFAvBiIchERF4dAz5VegRqfrvQPTUqfzBvreuse06s+VmF5mLNdrQAJz/tmh7gwhc1nTW7Wjo7sLA/W+ddZ2MfTBZ1KEeanLF/FyEwnwFoavB+2t2hvL+wB7P499MaZ2yd+gSpmDqtq7BW1ng+TL5PTXOtCwoNKmVkSMWVA1EjyZLwPMx/wBJanRz7vQck+qLMTbYW
+          mD0PJym5N1mpUavdk93SkCvyG/51yxrIxX69UhO8w1mWx5DJGHyn4jBl+IQuddRy6Im4OAvd7gAE3l9zKYhcVRV+uTTEgV+H/TCWKu7lovmaWL6EGNK4+qUU7Nq1B6nXZENvgUYsFcVRY3m2+FBJxhJflvWAkgpS/XchfeyhJSHmDM78+knUjXmpFEatwGSNKfVJi5RA
+          LO27urXozJ2ydF0zlDA9EJp1hkDLv2JHK4iIoctt89uhKZxcy2aK9HUrBsXFwi+7iWBvjmNxv0245KZc+NrnXdY5j1MIKzd01hUB3xJnfHmGmQ8nxjMlhvOaMDlj17VN6WGQH+rxzgQOlhpYcBp/SEHvv7I8OuWdPK6zTa5QviNftFGDG7KW+KbxTMny4gglX+rSAJR4
+          AyS2I/NXc2Z2DZRooAlPDhY3GqfrbHt0EwL7SZQdoUZfTp5/uZNTlN9yhA5HpksUMJNdWXdvjjuyLbl5wc96FbHoICbhQYbMsWTXqavxjynvKcjHGfvXU/sur9OtOVN7/IjhyFDGzF4uiT7ElXLpT7AkYT0SoHEu6m+4jXF2No6jtPoGtBCblakwFwX1FDdI3kgdJb1P
+          TFXbPRsc7AqD0Qf4SiQcidcU06hCtNE7GTwz7qw3T3AnvXmG89LNu1TTLDVHGv4CaCAOFFR8sGBsHVav3SMqVpelSfjGnoO4/w1VVr70cBIDhtIPDcOMZJK7P29j7svgS6aJeusut+wdalqu9OwwO4rAkqEaUwQj0pMjNGRdvI5M5m0m8fZSMw3Gp6EUSPSPqFMSShdp
+          UOppR5yV+xXtrNvGcP4zyYLL6GyS23Ndbl78kpdhYAa2K4L8/chTwmRKKbE+/6KOCOoURFCapukSuNYhuLT6qAQO55WIxMoid/TlJzNW0tht/FDjy5xeeEkVeW1lEzZqRQfxUsaAlKHEyXLM+W7zafNn07ajWmw7/2lPFDtfwavKL28m1ndDSFSRz0RSgbfAy4uwAU5S
+          KJywFvmuG1QdmZqREBSjD+Ot0DdCy7lFVPhg/Wv/8uCjiPq3QRS9S+LKzIHXm7Ct++LAFOWVCW1YVB6HIEAW+tkLebYJ+05NFAJXehZutSTzEeMBCU7FDbTBcuymRdc28sdSjOQvK1+sfKKSO5hJgv1wJ5pL33BNIBOxSvV0GuCvGk9XesEffutJF4dMzm50wty6SQ2p
+          fi2/vMSPjYElSgmr/SZQKGfvdR1n8KX7lyvuL4WwHV/e7RubdA2HAib1v/eFIouMC74CZyG5mIE2Ry3vBUaLwdhM4+Ty1yqgJDf9Sw3bGDZSWCXlOiUZoxgUR1woUf+ZJHU0Z74pUmCIYhu1EfUISsPdhbrIQw97y87Ojf+k9RASmamvEn6gTjXuVJ8Q8OhDTwrQy35k
+          AjBjuc1vz05bjsuodbtbw5TcZa5VjUs7gsOKpaufc/0S8ILj1aT5kMa1Zxco23XMzcp9mMvC/la/JnztZOHjsE8SawD2q1KjPaYglzeVJXtz6LTUdo0H3ofwdKRgOaDQnoYlpyNLeMf37cN6nc4byWiJIsnIQhB6cHU7CGIA8rk7JFWfFSszQurVhAbhsRxF6+UTB6Be
+          1y8URsZhCxpgWBETwPQBsHBaVkI0y1jMmh8R42jYes1lABw4DF/fFk/TcGaS+H2q0Uipzufud6TA25Z5/pHo6cW7CKD1TagiCYoQm0uV68x50b+InObbmUQT4U+7c+MuZQAAAAAAGDEscFp7y1kAAYH4AYDwC+xMGrSxxGf7AgAAAAAEWVo=
+          END_OF_SOURCE
+          # voice model for Moon Pet (Apache 2.0), packed inside the jar
+          mkdir -p src/main/resources
+          curl -fL --retry 3 -o src/main/resources/vosk-model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -tq src/main/resources/vosk-model.zip
+          test -f build.gradle
       - run: gradle build --no-daemon
       - uses: actions/upload-artifact@v4
-        with:
-          name: moonbun-mod
-          path: build/libs/*.jar
+        with: { name: moonbun-mod, path: 'build/libs/*.jar', if-no-files-found: error }
